@@ -1,0 +1,2 @@
+functions-framework==3.10.2
+google-cloud-service-usage==1.18.0
