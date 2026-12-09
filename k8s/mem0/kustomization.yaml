@@ -7,7 +7,6 @@ namespace: discord-article-bot
 # The mem0ai npm package runs inside the Discord bot and connects to these
 resources:
   - qdrant.yaml
-  - postgres.yaml
 
 commonLabels:
   app.kubernetes.io/part-of: mem0

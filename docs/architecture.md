@@ -242,7 +242,7 @@ flowchart LR
 - **`channel_messages` is the single history source**, bot-inclusive. Every chat entry point — and every voice turn (`source: 'voice'`) — records both sides of its exchange there, so a later turn on either surface sees it.
 - **Recall v2 is on in production** (`RECALL_V2_ENABLED=true`, shadow logging also on). `RecallService` over-retrieves from Mem0 (personal, explicit, shared), Qdrant channel semantic hits and channel facts; dedupes against the recent buffer; enriches from `recall_ledger`; ranks by a 14-day-half-life recency decay plus importance and access count; and injects one `## Memory Context` block. The recent-conversation buffer and voice-profile few-shot are assembled separately and are not ranked. Offline eval: `scripts/eval-recall.js`.
 - **Member identity.** `MemberIdentityService` holds the `/whois` registry (Mongo `member_identities`, fully cached in memory). `buildTurnContext` labels every non-bot history turn `[Name · discordId]` and appends a `## People in this conversation` roster to the system prompt, so "I/me/my" resolve to the right speaker. `SpeakerNames` is the shared name resolver (registry → stored name → `VOICE_SPEAKER_NAMES` → Discord names).
-- **Mem0 v3 stores everything in Qdrant** (`discord_memories` plus the `_entities` companion collection); its local history store is disabled. It no longer uses Postgres — see the deployment notes.
+- **Mem0 v3 stores everything in Qdrant** (`discord_memories` plus the `_entities` companion collection); its local history store is disabled. It does not use Postgres (the unused `postgres-mem0` instance was removed on 2026-12-09).
 - **What gets written after a turn.** Every path records both sides in `channel_messages` and feeds `ChannelContextService` (hot buffer → Qdrant `channel_conversations` batch index every 5 min, plus periodic Mem0 *shared* channel-fact extraction). Personal Mem0 memories, `chat_conversations` and `token_usage` are written **only on the direct-OpenAI fallback path** — the agent path (nearly all production chat) writes none of them.
 - **Each media-gen service owns its own `CostService` instance.** `/stats` reads `token_usage` and does not yet show media-gen rows (Approach B below).
 - **Slash commands take services as constructor args**, so `scripts/registerCommands.js` can build the schema with `null` services. Registration replaces the whole command set: running it without `HANGAR_API_URL` drops `/hangar`.
@@ -428,7 +428,7 @@ flowchart LR
 
 ## Deployment architecture
 
-Everything except the hangar lives in the `discord-article-bot` namespace on the Harvester / RKE2 cluster. At steady state the namespace runs the bot, two sidecars, sc-knowledge, ephemeral Kata sandbox Jobs, and the stateful infra (MongoDB, Qdrant, plus a now-unused Postgres).
+Everything except the hangar lives in the `discord-article-bot` namespace on the Harvester / RKE2 cluster. At steady state the namespace runs the bot, two sidecars, sc-knowledge, ephemeral Kata sandbox Jobs, and the stateful infra (MongoDB and Qdrant).
 
 ```mermaid
 flowchart TB
@@ -478,7 +478,6 @@ flowchart TB
             subgraph Infra[Stateful infra]
                 Mongo2[(mongodb :27017<br/>mongo:6.0 - repo-root mongo.yml)]
                 Qdrant2[(qdrant :6333 / :6334<br/>qdrant/qdrant:v1.18.3 - Recreate)]
-                PG2[(postgres-mem0 :5432<br/>pgvector:pg16 - unused)]
             end
 
             CM[ConfigMaps<br/>discord-article-bot-config,<br/>sandbox-config, discord-article-bot-prompt,<br/>sc-org-guides, hangar-wif-credentials]
@@ -513,7 +512,7 @@ flowchart TB
     classDef pod fill:#dcfce7,stroke:#166534
     class Bot,Agent,VoiceP,SCKP,Sandbox pod
     classDef store fill:#fef3c7,stroke:#92400e
-    class Mongo2,Qdrant2,PG2 store
+    class Mongo2,Qdrant2 store
     classDef policy fill:#fee2e2,stroke:#991b1b
     class NP policy
     classDef cfg fill:#e0e7ff,stroke:#3730a3
@@ -524,7 +523,7 @@ flowchart TB
 
 ### Deployment notes
 
-- **`k8s/overlays/deployed/` is the source of truth and is gitignored** (it holds real secrets). Tracked manifests in `k8s/sandbox/`, `k8s/voice/` and `k8s/sc-knowledge/` carry placeholders (e.g. `REPLACE_WITH_SHA`) — never apply them directly. Do not use kustomize; `k8s/base/` and `k8s/overlays/prod/` are out of sync. Infra manifests: `k8s/mem0/qdrant.yaml`, `k8s/mem0/postgres.yaml`, and `mongo.yml` at the repo root.
+- **`k8s/overlays/deployed/` is the source of truth and is gitignored** (it holds real secrets). Tracked manifests in `k8s/sandbox/`, `k8s/voice/` and `k8s/sc-knowledge/` carry placeholders (e.g. `REPLACE_WITH_SHA`) — never apply them directly. Do not use kustomize; `k8s/base/` and `k8s/overlays/prod/` are out of sync. Infra manifests: `k8s/mem0/qdrant.yaml` and `mongo.yml` at the repo root.
 - **Image tags.** The bot image is tagged with its npm semver (`2.25.0`); every other image is tagged with a git short SHA, never `:latest`. The agent sidecar and `sandbox-base` move in lockstep (the agent's `SANDBOX_BASE_IMAGE` env and its own image are bumped together).
 - **Strategies.** The bot and the agent sidecar are single-replica `Recreate` (in-process state: the bot's Discord session, the agent's sandbox concurrency budget) — do not scale either. The voice sidecar is `RollingUpdate` so a rollout doesn't drop live calls. sc-knowledge is stateless, `RollingUpdate`.
 - **Gemini runs on GEAP (Vertex).** Each sidecar has its own service account and key: agent `agent-sidecar-genai@` (Secret `agent-genai-sa`), voice `voice-sidecar-genai@` (Secret `voice-genai-sa`), so Vertex traffic is attributable per sidecar. The agent uses location `global`; the voice sidecar must use `us-central1` (the only location serving `gemini-3.8-live` on this project). The bot's image and music generation still use the consumer `GEMINI_API_KEY`.
@@ -537,7 +536,7 @@ flowchart TB
   - **sc-knowledge:** DNS, Dynatrace :4317, public :443 (UEX, Wiki, hangar). Ingress only from the agent and voice sidecars on :8080.
   - **Sandbox pods:** DNS plus the public internet only — every private range is denied, including the pod CIDR (`10.52/16`), service CIDR (`10.53/16`), link-local, CGNAT, the host network and the K8s API.
 - **Disabled but still wired:** Linkwarden (`LINKWARDEN_ENABLED=false`), Ollama (`LOCAL_LLM_ENABLED=false`) and Veo (`VEO_ENABLED=false`) keep their config, secrets and egress rules.
-- **`postgres-mem0` is unused.** Mem0 v3 stores vectors in Qdrant and runs with its history store disabled; nothing in the code connects to Postgres. The pod and its 5 Gi PVC remain deployed.
+- **No Postgres.** Mem0 stores vectors in Qdrant and runs with its history store disabled. The never-used `postgres-mem0` instance (pgvector image, `vector` extension never created, zero rows) was deleted on 2026-12-09 along with its PVC and manifest.
 
 ---
 
@@ -566,7 +565,6 @@ flowchart TB
 - **MongoDB-backed media-gen records for `/stats`.** `/stats` reads `token_usage` only; flat-fee media-gen calls don't appear.
 - **Personal Mem0 writes on the agent path.** Agent-path turns don't call `_storeMemories`, so per-user long-term memory only grows from explicit `/remember` and the rare fallback turn. Decide whether the agent path should write it (memory is a core feature).
 - **Sandbox trace store is silent** (no `sandbox_executions` rows since 2026-07-02), so the 🔍 / 📜 / 🐛 reaction reveal is likely broken.
-- **Retire `postgres-mem0`.** Unused since Mem0 v3; snapshot and remove the Deployment and PVC, or document why it stays.
 - **Voice-profile regen-pipeline hardening.** `scripts/prompt-tuning/` (see its [README](../scripts/prompt-tuning/README.md)) iterates on the `personalities/channel-voice.js` template offline; synthesis-prompt tightening, a topic-bleed filter and eval-gated rotation are still outstanding.
 - **Qdrant index startup catch-up.** In-memory buffer rehydration from MongoDB ships, but up to `CHANNEL_CONTEXT_BATCH_INTERVAL` minutes of messages can miss the Qdrant semantic index after an unclean shutdown. A startup catch-up from `channel_messages` would close it.
 - **MediaGen integration checklist.** A new secret-backed service needs both the `secret.yaml` key and the `deployment.yaml` `secretKeyRef` binding; PR #79 missed the second.
