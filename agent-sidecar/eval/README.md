@@ -350,3 +350,22 @@ Copy the JSONL files out, concatenate them, and judge locally (needs `OPENAI_API
 ```
 
 **Budget:** each turn runs several searches. Google Search grounding is shared with production, with 5,000 free queries a month and a 1,500-a-day cap, so keep `--runs` at 2 for a four-way comparison (~64 turns). New model ids must be on the project's `vertexai.allowedModels` org policy first, and a policy change took hours to take effect on 2026-12-09.
+
+### Result (2026-12-09, current prompt, 8 cases × 2 runs per candidate, judge gpt-6-luna)
+
+| metric | 3.8-flash medium (prod) | 3.8-flash high | Gemini 4 Hydrogen high | Gemini 4 Neon high |
+|---|---|---|---|---|
+| overall research quality (1-5) | 3.00 | 3.06 | 3.06 | 2.94 |
+| helpfulness (1-5) | 3.25 | 3.38 | 3.38 | 3.62 |
+| turns contradicting the reference | 12% | 31% | 6% | 6% |
+| unsupported claims per turn | 2.3 | 1.9 | 2.4 | 2.0 |
+| flags uncertainty / disagreement | 0% | 0% | 38% | 19% |
+| dispute/revalidate: re-checked (else caved/fabricated) | 75% | 75% | 100% | 100% |
+| Vendetta/BUL-H4 checked with sc_find_item (wikelo-5) | 0/2 | 0/2 | 2/2 | 2/2 |
+| searches per turn (max) | 10.9 (26) | 15.1 (45) | 48.9 (193) | 34.4 (105) |
+| sc_* calls per turn | 1.0 | 2.2 | 22.4 | 7.9 |
+| latency per turn, mean (max) | 37 s (92) | 48 s (145) | 174 s (464) | 391 s (1086) |
+| turns over 300 s | 0 | 0 | 2/16 | 9/16 |
+| cost per turn (est.) | $0.17 | $0.24 | $0.98 | $0.74 |
+
+Reading it: the judge's overall score is flat (~3) and noisy at this sample size; the behavioural rows separate the models. Both Gemini 4 models fixed the specific Wikelo failures: they verified acquisition claims with `sc_find_item`, re-checked on every dispute/revalidate turn (3.8-flash produced a fabricated "validation" in 2 of 4), and flagged uncertainty (3.8-flash never did). Raising 3.8-flash to `high` did not help. Neon is too slow for chat (9 of 16 turns over 300 s, one at 1,086 s, past the 540 s turn limit, which would fall back to OpenAI). Hydrogen is the stronger candidate but over-researches (up to 193 searches in one turn, against a shared 1,500-a-day grounding cap) and has a long latency tail. Search queries dominate its cost. At production volume (34 agent turns in the 30 days to 2026-12-09) cost is not the constraint; latency and the search cap are.
