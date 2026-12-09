@@ -4,7 +4,7 @@ Operational runbook for deploying and operating the Discord Article Bot on Kuber
 
 ## Quick orientation
 
-- **Namespace**: `discord-article-bot`. Everything lives here — bot, agent sidecar, ephemeral Kata sandbox Jobs, MongoDB, Qdrant, Postgres.
+- **Namespace**: `discord-article-bot`. Everything lives here — bot, agent sidecar, ephemeral Kata sandbox Jobs, MongoDB, Qdrant.
 - **Source of truth**: `k8s/overlays/deployed/` is gitignored and holds the live manifests with real secrets. The `k8s/base/` and `k8s/overlays/prod/` paths are stale (out of sync, placeholder secrets) — **do not use them**.
 - **Image tags**: every image is pinned to a git short-SHA. `:latest` is forbidden. The bot, agent sidecar, and `sandbox-base` images move in lockstep when any of them changes.
 - **Container name** in the bot deployment is `bot`, not `discord-article-bot`.
@@ -14,7 +14,7 @@ Operational runbook for deploying and operating the Discord Article Bot on Kuber
 - A Kubernetes cluster with the **Kata Containers RuntimeClass `kata-qemu-runtime-rs`** registered — see [`k8s/sandbox/README.md`](k8s/sandbox/README.md) for the install play-by-play. Without Kata, the agent sidecar's `run_in_sandbox` tool won't work.
 - `kubectl` configured for the cluster.
 - A Docker registry (this project uses Docker Hub: `mvilliger/*`).
-- A live MongoDB pod, Qdrant pod, and Postgres-pgvector pod in the same namespace. All three run in-cluster; see deployment manifests under `k8s/overlays/deployed/`.
+- A live MongoDB pod and Qdrant pod in the same namespace. Both run in-cluster; see deployment manifests under `k8s/overlays/deployed/`.
 
 ## Initial deploy
 
