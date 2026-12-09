@@ -50,7 +50,10 @@ class ObservabilityAgent:
             instruction=_OBS_INSTRUCTION,
             tools=toolsets,
             model=_build_model(self._config.agent_model, self._config),
-            generate_content_config=_build_generate_content_config(request_timeout_seconds=self._config.agent_request_timeout_seconds),
+            generate_content_config=_build_generate_content_config(
+                request_timeout_seconds=self._config.agent_request_timeout_seconds,
+                thinking_level=self._config.agent_thinking_level,
+            ),
         )
         runner = InMemoryRunner(agent=agent, app_name=_APP_NAME)
         await runner.session_service.create_session(

@@ -9,6 +9,7 @@ something like "openai/gpt-6-luna".
 import logging
 import os
 from dataclasses import dataclass, field
+from urllib.parse import urlparse
 
 from google.adk.agents import Agent
 from google.adk.models import Gemini
@@ -120,7 +121,9 @@ def _summarize_llm_error(exc: BaseException, model_spec: str) -> str:
     return " ".join(parts)
 
 
-def _build_generate_content_config(request_timeout_seconds: float | None = None):
+def _build_generate_content_config(
+    request_timeout_seconds: float | None = None, thinking_level: str | None = None,
+):
     """Gemini-side safety thresholds for this Discord-bot use case.
 
     The bot serves a private channel of four offensive-security technologists
@@ -142,13 +145,20 @@ def _build_generate_content_config(request_timeout_seconds: float | None = None)
     ADK keeps a request-level http_options and only merges its tracking
     headers into it; google-genai patches it over the client's options, so the
     client's retry_options survive. None leaves requests unbounded.
+
+    `thinking_level` (AGENT_THINKING_LEVEL) sets the Gemini thinking level;
+    None sends no thinking_config, so the model keeps its own default.
     """
     http_options = (
         types.HttpOptions(timeout=int(request_timeout_seconds * 1000))
         if request_timeout_seconds else None
     )
+    thinking_config = (
+        types.ThinkingConfig(thinking_level=thinking_level) if thinking_level else None
+    )
     return types.GenerateContentConfig(
         http_options=http_options,
+        thinking_config=thinking_config,
         safety_settings=[
             types.SafetySetting(
                 category=types.HarmCategory.HARM_CATEGORY_DANGEROUS_CONTENT,
@@ -526,6 +536,49 @@ SC_TOOLS_PREAMBLE = sc_tools_preamble(web_search=False)
 SC_TOOLS_UNAVAILABLE_NOTE = sc_tools_unavailable_note(web_search=False)
 
 
+def _grounded_ratio(text: str, supports) -> float | None:
+    """Share of `text` (UTF-8 bytes, the unit Gemini's grounding segments use)
+    covered by grounding supports, overlaps merged, capped at 1.0. None when
+    there is no text; 0.0 when nothing in it is supported."""
+    total = len((text or "").encode("utf-8"))
+    if total == 0:
+        return None
+    spans = []
+    for sup in supports or []:
+        seg = getattr(sup, "segment", None)
+        if seg is None:
+            continue
+        start = getattr(seg, "start_index", None) or 0
+        end = getattr(seg, "end_index", None) or 0
+        start, end = max(0, start), min(total, end)
+        if end > start:
+            spans.append((start, end))
+    covered, cur_start, cur_end = 0, None, None
+    for start, end in sorted(spans):
+        if cur_end is None or start > cur_end:
+            if cur_end is not None:
+                covered += cur_end - cur_start
+            cur_start, cur_end = start, end
+        else:
+            cur_end = max(cur_end, end)
+    if cur_end is not None:
+        covered += cur_end - cur_start
+    return round(min(1.0, covered / total), 4)
+
+
+def _source_name(chunk) -> str | None:
+    """A grounding chunk's site: its `domain` when Vertex supplies one, else
+    the host of its (usually redirect) URI."""
+    web = getattr(chunk, "web", None)
+    if web is None:
+        return None
+    domain = getattr(web, "domain", None)
+    if domain:
+        return domain
+    uri = getattr(web, "uri", None)
+    return urlparse(uri).hostname if uri else None
+
+
 @dataclass
 class AgentChatResult:
     message_text: str
@@ -560,6 +613,15 @@ class AgentChatResult:
     # the sum of `grounding_metadata.web_search_queries` across the turn's
     # events. 0 when search wasn't attached or wasn't used.
     web_search_queries: int = 0
+    # What was searched and what came back (2026-12-09 Wikelo incident: the
+    # query count alone could not tell "never searched" from "searched and
+    # answered past the sources"). Queries and source sites deduplicated in
+    # first-seen order; grounded_ratio is the share of the final reply backed
+    # by grounding supports (None when the turn didn't search, 0.0 when it
+    # searched but the final reply carries no support).
+    web_search_query_list: list[str] = field(default_factory=list)
+    web_search_sources: list[str] = field(default_factory=list)
+    grounded_ratio: float | None = None
     # Hangar chat edits this turn: successful writes that changed something
     # (span attr `hangar.edits`), and every edit-tool call in order as
     # [{"name", "args", "result"}] (result "ok" / "unchanged" / error code).
@@ -744,7 +806,10 @@ class ChannelVoiceAgent:
             ),
             tools=tools,
             model=model,
-            generate_content_config=_build_generate_content_config(request_timeout_seconds=self._config.agent_request_timeout_seconds),
+            generate_content_config=_build_generate_content_config(
+                request_timeout_seconds=self._config.agent_request_timeout_seconds,
+                thinking_level=self._config.agent_thinking_level,
+            ),
         )
         runner = InMemoryRunner(agent=agent, app_name=_APP_NAME)
         await runner.session_service.create_session(
@@ -758,6 +823,9 @@ class ChannelVoiceAgent:
         sc_tool_names: list[str] = []
         sc_tool_calls: list[dict] = []
         web_search_queries = 0
+        query_list: list[str] = []
+        sources: list[str] = []
+        final_supports = None  # grounding supports of the event carrying message_text
         try:
             async for event in runner.run_async(
                 user_id=user_id, session_id=user_id, new_message=new_message,
@@ -765,7 +833,15 @@ class ChannelVoiceAgent:
                 # Grounding metadata can arrive on an event without content,
                 # so read it before the content check below.
                 grounding = getattr(event, "grounding_metadata", None)
-                web_search_queries += len(getattr(grounding, "web_search_queries", None) or [])
+                queries = getattr(grounding, "web_search_queries", None) or []
+                web_search_queries += len(queries)
+                for q in queries:
+                    if q not in query_list:
+                        query_list.append(q)
+                for chunk in getattr(grounding, "grounding_chunks", None) or []:
+                    name = _source_name(chunk)
+                    if name and name not in sources:
+                        sources.append(name)
                 content = getattr(event, "content", None)
                 if content is None:
                     continue
@@ -774,6 +850,7 @@ class ChannelVoiceAgent:
                     text = getattr(part, "text", None)
                     if text:
                         message_text = text
+                        final_supports = getattr(grounding, "grounding_supports", None) or []
                 # Count sc_* tool invocations for span attrs / observability.
                 # ADK 2.10's Event.get_function_calls() is the documented way
                 # to read tool calls off an event; fall back to reading
@@ -818,6 +895,11 @@ class ChannelVoiceAgent:
             sandbox_attempts=tool.attempts,
             sc_state=sc_state,
             web_search_queries=web_search_queries,
+            web_search_query_list=query_list,
+            web_search_sources=sources,
+            grounded_ratio=(
+                _grounded_ratio(message_text, final_supports) if web_search_queries > 0 else None
+            ),
             hangar_edits=edit_tools.edits if edit_tools is not None else 0,
             hangar_edit_calls=list(edit_tools.calls) if edit_tools is not None else [],
         )
