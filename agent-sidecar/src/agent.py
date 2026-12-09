@@ -622,6 +622,11 @@ class AgentChatResult:
     web_search_query_list: list[str] = field(default_factory=list)
     web_search_sources: list[str] = field(default_factory=list)
     grounded_ratio: float | None = None
+    # Token usage summed over every model call in the turn (usage_metadata);
+    # thinking tokens are billed as output. Used by the reasoning eval.
+    input_tokens: int = 0
+    output_tokens: int = 0
+    thinking_tokens: int = 0
     # Hangar chat edits this turn: successful writes that changed something
     # (span attr `hangar.edits`), and every edit-tool call in order as
     # [{"name", "args", "result"}] (result "ok" / "unchanged" / error code).
@@ -826,6 +831,7 @@ class ChannelVoiceAgent:
         query_list: list[str] = []
         sources: list[str] = []
         final_supports = None  # grounding supports of the event carrying message_text
+        tokens = {"in": 0, "out": 0, "think": 0}
         try:
             async for event in runner.run_async(
                 user_id=user_id, session_id=user_id, new_message=new_message,
@@ -833,6 +839,11 @@ class ChannelVoiceAgent:
                 # Grounding metadata can arrive on an event without content,
                 # so read it before the content check below.
                 grounding = getattr(event, "grounding_metadata", None)
+                usage = getattr(event, "usage_metadata", None)
+                if usage is not None:
+                    tokens["in"] += getattr(usage, "prompt_token_count", None) or 0
+                    tokens["out"] += getattr(usage, "candidates_token_count", None) or 0
+                    tokens["think"] += getattr(usage, "thoughts_token_count", None) or 0
                 queries = getattr(grounding, "web_search_queries", None) or []
                 web_search_queries += len(queries)
                 for q in queries:
@@ -900,6 +911,9 @@ class ChannelVoiceAgent:
             grounded_ratio=(
                 _grounded_ratio(message_text, final_supports) if web_search_queries > 0 else None
             ),
+            input_tokens=tokens["in"],
+            output_tokens=tokens["out"],
+            thinking_tokens=tokens["think"],
             hangar_edits=edit_tools.edits if edit_tools is not None else 0,
             hangar_edit_calls=list(edit_tools.calls) if edit_tools is not None else [],
         )

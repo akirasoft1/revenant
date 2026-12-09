@@ -159,3 +159,26 @@ def test_source_without_domain_falls_back_to_uri_host(monkeypatch):
     gm.grounding_chunks = [chunk]
     r = _run(monkeypatch, [_Event("x", gm)])
     assert r.web_search_sources == ["vertexaisearch.cloud.google.com"]
+
+
+# --- token usage (for the reasoning eval's cost comparison) ----------------
+
+class _Usage:
+    def __init__(self, prompt, out, thoughts):
+        self.prompt_token_count = prompt
+        self.candidates_token_count = out
+        self.thoughts_token_count = thoughts
+
+
+def test_token_usage_is_summed_across_model_calls(monkeypatch):
+    e1 = _Event(None, None)
+    e1.usage_metadata = _Usage(1000, 50, 400)
+    e2 = _Event("final", None)
+    e2.usage_metadata = _Usage(1500, 200, None)
+    r = _run(monkeypatch, [e1, e2])
+    assert (r.input_tokens, r.output_tokens, r.thinking_tokens) == (2500, 250, 400)
+
+
+def test_token_usage_zero_when_events_carry_none(monkeypatch):
+    r = _run(monkeypatch, [_Event("x", None)])
+    assert (r.input_tokens, r.output_tokens, r.thinking_tokens) == (0, 0, 0)

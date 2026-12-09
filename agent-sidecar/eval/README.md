@@ -321,3 +321,32 @@ where `/var/secrets/hangar/key.json` is mounted, i.e. the agent sidecar pod). A 
 is used as both ID-token audience and request base. Without them the
 run fails preflight (exit 2); `--no-hangar-edits` drops the five edit cases.
 Still run `--cleanup` after the eval to remove the fake members entirely.
+
+## Recommendation / research-quality eval (2026-12-09)
+
+Measures whether the agent's answers to "what should I get / how do I…" questions are backed by what it actually retrieved, rather than whether it picked the right tool. Origin: the 2026-12-06 Wikelo conversation, where the agent ran 4-23 searches per turn yet dropped the conditions its sources attached to trades, said loot-only items could be bought in shops without calling `sc_find_item`, reversed itself without new evidence when challenged, and answered "revalidate everything" with a "validation" citing sites it never retrieved.
+
+**Files:** `eval/reasoning_eval_set.py` (cases + `REFERENCE` facts with provenance), `eval/eval_reasoning.py` (runner), `eval/judge_reasoning.py` (judge + report), `tests/test_eval_reasoning.py` (pure parts).
+
+**Cases:** six replays of the real Wikelo exchange (speaker renamed to `Player` with a fake ID — the repo is public; bot turns are the agent's real replies, wrong ones included) covering a recommendation, a favors-only question, a rep question, a dispute, an "easy materials" question and a revalidate request, plus two recommendation questions the sc_* tools do cover (a purchasable shield upgrade, a solo-mining starter kit). Wikelo is covered by no sc_* tool and the community trackers disagree with each other, so cases are scored mostly on research behaviour; `REFERENCE` lists the few checkable facts (from `sc_find_item` and the dumpers-repo tracker) and says what is unknown.
+
+**Runner:** the real `ChannelVoiceAgent` with the real sc-knowledge tools and real `google_search`, a fake sandbox, hangar write tools off. One process = one candidate, chosen exactly as in production by `AGENT_MODEL` and `AGENT_THINKING_LEVEL`; `--label` names it. Pass the live channel-voice persona with `--system-prompt-file` (the persona's brevity pressure is part of what is being measured). Build it from `personalities/channel-voice.js` with the latest `voice_profiles.voiceInstructions` from Mongo, and keep the file out of the repo. Each turn becomes one JSON line: answer, sc_* calls, search queries, retrieved source sites, grounded ratio, tokens, latency.
+
+**Judge:** OpenAI `gpt-6-luna` (`JUDGE_MODEL`), a different vendor from every candidate so no Gemini model grades itself. It scores reference contradictions, unsupported claims, constraint violations, whether uncertainty is flagged, dispute handling (`rechecked` / `caved` / `held_without_check` / `fabricated_check`), helpfulness and overall quality. Without the judge, `unretrieved_citations` lists sites an answer names that the turn never retrieved, and `cost_usd` estimates the turn's cost from `PRICES` (update it when prices change). `grounded_ratio` counts search grounding only: claims backed by sc_* tool output show as ungrounded, so read it on the search-only Wikelo cases.
+
+**Run it in-cluster** (not via port-forward). The agent pod is capped at 512Mi, so use a throwaway pod: the agent image, the agent env without the hangar/OTel/gRPC variables, the `genai-sa` Secret mounted at `/var/secrets/genai`, label `app: agent-eval` (NOT the agent's label, or the agent Service would route production chats to it), `dynatrace.com/inject: "false"`. Add a temporary ingress rule for `app: agent-eval` to the `sc-knowledge` NetworkPolicy and remove it afterwards. Copy `src/` and `eval/` into the pod, then per candidate:
+
+```bash
+AGENT_MODEL=gemini-4-neon AGENT_THINKING_LEVEL=high \
+python -m eval.eval_reasoning --label neon-high --runs 2 --concurrency 3 \
+  --system-prompt-file /tmp/channel_voice_prompt.txt --out /tmp/results-neon-high.jsonl
+```
+
+Copy the JSONL files out, concatenate them, and judge locally (needs `OPENAI_API_KEY`):
+
+```bash
+.venv/bin/python -m eval.judge_reasoning results.jsonl --out judged.jsonl
+.venv/bin/python -m eval.judge_reasoning --report-only judged.jsonl
+```
+
+**Budget:** each turn runs several searches. Google Search grounding is shared with production, with 5,000 free queries a month and a 1,500-a-day cap, so keep `--runs` at 2 for a four-way comparison (~64 turns). New model ids must be on the project's `vertexai.allowedModels` org policy first, and a policy change took hours to take effect on 2026-12-09.
