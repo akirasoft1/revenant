@@ -50,6 +50,17 @@ spec:
               value: "false"
             - name: SC_KNOWLEDGE_URL
               value: "http://sc-knowledge.discord-article-bot.svc.cluster.local:8080/mcp"
+            # Anthropic API key for comparing Claude candidates against Gemini
+            # (AGENT_MODEL=anthropic/<model>, via LiteLlm). Optional: the pod
+            # starts without it. Create the Secret from .env, never commit it:
+            #   kubectl create secret generic anthropic-api-key \
+            #     --from-env-file=<(grep '^ANTHROPIC_API_KEY=' .env) ...
+            - name: ANTHROPIC_API_KEY
+              valueFrom:
+                secretKeyRef:
+                  name: anthropic-api-key
+                  key: ANTHROPIC_API_KEY
+                  optional: true
           envFrom:
             - configMapRef:
                 name: sandbox-config
