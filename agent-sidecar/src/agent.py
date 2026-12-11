@@ -9,6 +9,7 @@ something like "openai/gpt-6-luna".
 import logging
 import os
 from dataclasses import dataclass, field
+from urllib.parse import urlparse
 
 from google.adk.agents import Agent
 from google.adk.models import Gemini
@@ -23,6 +24,7 @@ from .hangar_edit import HangarEditClient, HangarEditTools
 from .orchestrator import SandboxOrchestrator
 from .sc_tools import ScToolsProvider
 from .tools import RunInSandboxTool, ToolBudgetExceeded
+from .web_search_tool import VendorWebSearch, search_backend_for
 
 log = logging.getLogger(__name__)
 
@@ -107,10 +109,14 @@ def _summarize_llm_error(exc: BaseException, model_spec: str) -> str:
     code = getattr(exc, "code", None) or getattr(exc, "status_code", None)
     status = getattr(exc, "status", None)
     msg = str(exc)
-    # Trim to the first line and ~200 chars to keep the log line readable.
-    first_line = msg.splitlines()[0] if msg else ""
-    if len(first_line) > 200:
-        first_line = first_line[:197] + "..."
+    # First line only (later lines are the retry wrapper's stack trace), and
+    # never shortened: provider diagnoses put the cause at the end of the line.
+    lines = msg.splitlines() if msg else [""]
+    first_line = lines[0]
+    if first_line.rstrip().endswith(("{", "[")):
+        # A JSON error body opens on the first line (litellm's
+        # "OpenAIException - {"): keep all of it, on one line.
+        first_line = " ".join(line.strip() for line in lines)
     parts = [f"model={model_spec}"]
     if code is not None:
         parts.append(f"status={code}")
@@ -120,7 +126,9 @@ def _summarize_llm_error(exc: BaseException, model_spec: str) -> str:
     return " ".join(parts)
 
 
-def _build_generate_content_config(request_timeout_seconds: float | None = None):
+def _build_generate_content_config(
+    request_timeout_seconds: float | None = None, thinking_level: str | None = None,
+):
     """Gemini-side safety thresholds for this Discord-bot use case.
 
     The bot serves a private channel of four offensive-security technologists
@@ -142,13 +150,20 @@ def _build_generate_content_config(request_timeout_seconds: float | None = None)
     ADK keeps a request-level http_options and only merges its tracking
     headers into it; google-genai patches it over the client's options, so the
     client's retry_options survive. None leaves requests unbounded.
+
+    `thinking_level` (AGENT_THINKING_LEVEL) sets the Gemini thinking level;
+    None sends no thinking_config, so the model keeps its own default.
     """
     http_options = (
         types.HttpOptions(timeout=int(request_timeout_seconds * 1000))
         if request_timeout_seconds else None
     )
+    thinking_config = (
+        types.ThinkingConfig(thinking_level=thinking_level) if thinking_level else None
+    )
     return types.GenerateContentConfig(
         http_options=http_options,
+        thinking_config=thinking_config,
         safety_settings=[
             types.SafetySetting(
                 category=types.HarmCategory.HARM_CATEGORY_DANGEROUS_CONTENT,
@@ -283,7 +298,13 @@ def _build_model(model_spec: str, config=None):
     # Non-Gemini providers go through LiteLlm. Imported lazily so we don't
     # require the litellm dependency just to run the default Gemini path.
     from google.adk.models.lite_llm import LiteLlm
-    return LiteLlm(model=spec)
+    # AGENT_THINKING_LEVEL goes straight to LiteLLM as reasoning_effort (LiteLLM
+    # maps it to Claude's adaptive thinking + output_config.effort and to
+    # OpenAI's reasoning effort). Not via thinking_config: ADK's Anthropic
+    # branch turns that into budget_tokens for models it doesn't know are
+    # adaptive-only, which Claude 5.5 models reject with a 400.
+    level = getattr(config, "agent_thinking_level", None) if config is not None else None
+    return LiteLlm(model=spec, **({"reasoning_effort": level} if level else {}))
 
 TOOL_AVAILABILITY_PREAMBLE = """
 You have access to a sandboxed Linux environment via the run_in_sandbox tool:
@@ -457,10 +478,54 @@ def _sc_guide_rule(*, web_search: bool) -> str:
     what a long answer needs instead of padding one lookup or memory."""
     uncovered = (" and google_search for whatever the tools don't cover" if web_search else "")
     return (
-        "When someone asks for a guide, a full list, a shopping route or a step-by-step plan, research it before writing: "
+        "When someone asks for a guide, a full list, a shopping route, a step-by-step plan, or a recommendation (what to get, "
+        "buy, save for or do; the cheapest, quickest or best way to reach something), research it before writing: "
         "call sc_location_shops for every location involved and sc_find_item for every item that needs a price or a source"
         f"{uncovered}, then answer from those results with the specifics (where, price, quantity, order and why). "
         "Several tool calls are expected here; one lookup is not enough for a guide."
+    )
+
+
+def _sc_answer_rules(*, web_search: bool, tools_attached: bool) -> str:
+    """How specifics, conditions, challenges and research volume are handled
+    (2026-12-06 Wikelo incident: searched 4-23 times per turn, then dropped
+    the tier locks its sources gave, called loot-only items shop-buyable
+    without sc_find_item, flipped its answer without new evidence when
+    challenged, and "validated" against sites it never retrieved). Names only
+    the tools that are attached; pinned by tests/test_sc_answer_rules.py."""
+    sources = "tool or search results" if web_search else "tool results"
+    buyable = (
+        "Before calling anything buyable, check it with sc_find_item: no shop listing means don't call it buyable. "
+        if tools_attached else ""
+    )
+    if web_search:
+        recheck = "sc_* tool or google_search" if tools_attached else "google_search"
+        challenge = (
+            f"When someone says an earlier answer of yours is wrong or contradicts another, or asks you to re-check, "
+            f"look it up again ({recheck}) before replying and report what the results show, including when your "
+            "earlier answer was right; "
+        )
+        budget = (
+            " Research in proportion to the question: a few targeted lookups, usually no more than about 10 searches "
+            "in a turn, and stop once the results answer it; don't repeat near-identical searches."
+        )
+    else:
+        challenge = (
+            "When someone says an earlier answer of yours is wrong or asks you to re-check, re-run the lookups that "
+            "apply and report what they show, and say plainly what you cannot verify live; "
+        )
+        budget = ""
+    return (
+        f"Every specific you give (price, cost, where to buy or find it, rep value, tier or unlock requirement, "
+        f"whether it is repeatable or once per player) must come from {sources} in this conversation; if none states "
+        "it, say you couldn't confirm it instead of filling it in. "
+        f"{buyable}"
+        "Keep the conditions the sources attach (tier locks, prerequisites, once per player), check each suggestion "
+        "against what the person ruled out (rep tier, budget, contested areas) and say when one doesn't fit, and say "
+        "so when sources disagree. "
+        f"{challenge}"
+        "never change your answer without new evidence just because someone pushed back, never claim to have "
+        f"checked something you didn't, and never cite a site that isn't in what you retrieved.{budget}"
     )
 
 
@@ -493,6 +558,7 @@ def sc_tools_preamble(*, web_search: bool, hangar_edits: bool = False) -> str:
         f"{_sc_memory_rule(web_search=web_search)} "
         f"{_sc_dispute_rule(web_search=web_search)} "
         f"{_sc_guide_rule(web_search=web_search)} "
+        f"{_sc_answer_rules(web_search=web_search, tools_attached=True)} "
         "Tool numbers are already ranked and computed; never write code or use run_in_sandbox to fetch, compute, or re-rank Star Citizen data. "
         "Mention the data's patch or age when prices or availability matter. "
         "If a tool returns an error or candidates, say so or ask which one was meant — do not invent values."
@@ -517,13 +583,57 @@ def sc_tools_unavailable_note(*, web_search: bool, hangar_edits: bool = False) -
         f"{SC_HANGAR_UNAVAILABLE} "
         f"{edits}"
         f"{_sc_memory_rule(web_search=web_search)} "
-        f"{_sc_dispute_rule(web_search=web_search, tools_attached=False)}"
+        f"{_sc_dispute_rule(web_search=web_search, tools_attached=False)} "
+        f"{_sc_answer_rules(web_search=web_search, tools_attached=False)}"
     )
 
 
 # The no-search variants, kept under their historical names.
 SC_TOOLS_PREAMBLE = sc_tools_preamble(web_search=False)
 SC_TOOLS_UNAVAILABLE_NOTE = sc_tools_unavailable_note(web_search=False)
+
+
+def _grounded_ratio(text: str, supports) -> float | None:
+    """Share of `text` (UTF-8 bytes, the unit Gemini's grounding segments use)
+    covered by grounding supports, overlaps merged, capped at 1.0. None when
+    there is no text; 0.0 when nothing in it is supported."""
+    total = len((text or "").encode("utf-8"))
+    if total == 0:
+        return None
+    spans = []
+    for sup in supports or []:
+        seg = getattr(sup, "segment", None)
+        if seg is None:
+            continue
+        start = getattr(seg, "start_index", None) or 0
+        end = getattr(seg, "end_index", None) or 0
+        start, end = max(0, start), min(total, end)
+        if end > start:
+            spans.append((start, end))
+    covered, cur_start, cur_end = 0, None, None
+    for start, end in sorted(spans):
+        if cur_end is None or start > cur_end:
+            if cur_end is not None:
+                covered += cur_end - cur_start
+            cur_start, cur_end = start, end
+        else:
+            cur_end = max(cur_end, end)
+    if cur_end is not None:
+        covered += cur_end - cur_start
+    return round(min(1.0, covered / total), 4)
+
+
+def _source_name(chunk) -> str | None:
+    """A grounding chunk's site: its `domain` when Vertex supplies one, else
+    the host of its (usually redirect) URI."""
+    web = getattr(chunk, "web", None)
+    if web is None:
+        return None
+    domain = getattr(web, "domain", None)
+    if domain:
+        return domain
+    uri = getattr(web, "uri", None)
+    return urlparse(uri).hostname if uri else None
 
 
 @dataclass
@@ -560,6 +670,23 @@ class AgentChatResult:
     # the sum of `grounding_metadata.web_search_queries` across the turn's
     # events. 0 when search wasn't attached or wasn't used.
     web_search_queries: int = 0
+    # What was searched and what came back (2026-12-09 Wikelo incident: the
+    # query count alone could not tell "never searched" from "searched and
+    # answered past the sources"). Queries and source sites deduplicated in
+    # first-seen order; grounded_ratio is the share of the final reply backed
+    # by grounding supports (None when the turn didn't search, 0.0 when it
+    # searched but the final reply carries no support).
+    web_search_query_list: list[str] = field(default_factory=list)
+    web_search_sources: list[str] = field(default_factory=list)
+    grounded_ratio: float | None = None
+    # Token usage summed over every model call in the turn (usage_metadata);
+    # thinking tokens are billed as output. Used by the reasoning eval.
+    input_tokens: int = 0
+    output_tokens: int = 0
+    thinking_tokens: int = 0
+    # Token use of helper models the turn called, e.g. the web_search tool's
+    # search model on non-Gemini agents: [{"model", "input_tokens", "output_tokens"}].
+    aux_usage: list[dict] = field(default_factory=list)
     # Hangar chat edits this turn: successful writes that changed something
     # (span attr `hangar.edits`), and every edit-tool call in order as
     # [{"name", "args", "result"}] (result "ok" / "unchanged" / error code).
@@ -610,7 +737,7 @@ class ChannelVoiceAgent:
 
     def _compose_instruction(
         self, *, system_prompt: str, sc_state: str = "off", web_search: bool = False,
-        hangar_edits: bool = False,
+        hangar_edits: bool = False, search_tool: str = "google_search",
     ) -> str:
         """Build the ADK Agent instruction: bot-supplied system_prompt when
         present, else the sidecar's own base prompt (old-bot-client
@@ -622,7 +749,7 @@ class ChannelVoiceAgent:
         Agent this turn; it adds WEB_SEARCH_PREAMBLE and switches the SC notes
         to their search-aware variants."""
         base = self._base_system_prompt if self._uses_base_prompt(system_prompt) else system_prompt.strip()
-        instruction = f"{base}\n\n{TOOL_AVAILABILITY_PREAMBLE}"
+        instruction = TOOL_AVAILABILITY_PREAMBLE
         if web_search:
             instruction = f"{instruction}\n\n{WEB_SEARCH_PREAMBLE}"
         if sc_state == "available":
@@ -630,7 +757,11 @@ class ChannelVoiceAgent:
         elif sc_state == "unavailable":
             instruction = (f"{instruction}\n\n"
                            f"{sc_tools_unavailable_note(web_search=web_search, hangar_edits=hangar_edits)}")
-        return instruction
+        if search_tool != "google_search":
+            # Non-Gemini agents search with the vendor web_search function tool.
+            # Renamed in the sidecar's own text only, never in the bot's prompt.
+            instruction = instruction.replace("google_search", search_tool)
+        return f"{base}\n\n{instruction}"
 
     def _compose_context_block(self, *, memory_context: str, history) -> str:
         """Build the memory + recent-history block prepended to the turn's
@@ -723,14 +854,25 @@ class ChannelVoiceAgent:
         )
 
         model = _build_model(self._config.agent_model, self._config)
-        web_search = self._web_search_attached(model)
+        gemini_search = self._web_search_attached(model)
+        # Claude / GPT agents get their own vendor's search as a function tool.
+        vendor_search = None
+        if not gemini_search and getattr(self._config, "agent_web_search_enabled", False):
+            backend = search_backend_for(self._config.agent_model)
+            if backend:
+                vendor_search = VendorWebSearch(
+                    backend, model=getattr(self._config, f"agent_search_model_{backend}"),
+                )
+        web_search = gemini_search or vendor_search is not None
         tools = [run_in_sandbox] + (
             [_PerTurnToolsetProxy(ts) for ts in self._sc_tools.toolsets]
             if sc_state == "available" else []
         )
         if edit_tools is not None:
             tools.extend(edit_tools.functions())
-        if web_search:
+        if vendor_search is not None:
+            tools.append(vendor_search.web_search)
+        if gemini_search:
             # The stock instance ONLY. GoogleSearchTool(bypass_multi_tools_limit=True)
             # crashes in google-adk 2.10 (PydanticSerializationError / MockValSer);
             # the stock built-in combines natively with function tools on Gemini 3.x.
@@ -741,10 +883,15 @@ class ChannelVoiceAgent:
             instruction=self._compose_instruction(
                 system_prompt=system_prompt, sc_state=sc_state, web_search=web_search,
                 hangar_edits=edit_tools is not None,
+                search_tool="google_search" if gemini_search else "web_search",
             ),
             tools=tools,
             model=model,
-            generate_content_config=_build_generate_content_config(request_timeout_seconds=self._config.agent_request_timeout_seconds),
+            generate_content_config=_build_generate_content_config(
+                request_timeout_seconds=self._config.agent_request_timeout_seconds,
+                # Gemini only: LiteLlm models get it as reasoning_effort (_build_model).
+                thinking_level=self._config.agent_thinking_level if isinstance(model, Gemini) else None,
+            ),
         )
         runner = InMemoryRunner(agent=agent, app_name=_APP_NAME)
         await runner.session_service.create_session(
@@ -758,6 +905,10 @@ class ChannelVoiceAgent:
         sc_tool_names: list[str] = []
         sc_tool_calls: list[dict] = []
         web_search_queries = 0
+        query_list: list[str] = []
+        sources: list[str] = []
+        final_supports = None  # grounding supports of the event carrying message_text
+        tokens = {"in": 0, "out": 0, "think": 0}
         try:
             async for event in runner.run_async(
                 user_id=user_id, session_id=user_id, new_message=new_message,
@@ -765,7 +916,20 @@ class ChannelVoiceAgent:
                 # Grounding metadata can arrive on an event without content,
                 # so read it before the content check below.
                 grounding = getattr(event, "grounding_metadata", None)
-                web_search_queries += len(getattr(grounding, "web_search_queries", None) or [])
+                usage = getattr(event, "usage_metadata", None)
+                if usage is not None:
+                    tokens["in"] += getattr(usage, "prompt_token_count", None) or 0
+                    tokens["out"] += getattr(usage, "candidates_token_count", None) or 0
+                    tokens["think"] += getattr(usage, "thoughts_token_count", None) or 0
+                queries = getattr(grounding, "web_search_queries", None) or []
+                web_search_queries += len(queries)
+                for q in queries:
+                    if q not in query_list:
+                        query_list.append(q)
+                for chunk in getattr(grounding, "grounding_chunks", None) or []:
+                    name = _source_name(chunk)
+                    if name and name not in sources:
+                        sources.append(name)
                 content = getattr(event, "content", None)
                 if content is None:
                     continue
@@ -774,6 +938,7 @@ class ChannelVoiceAgent:
                     text = getattr(part, "text", None)
                     if text:
                         message_text = text
+                        final_supports = getattr(grounding, "grounding_supports", None) or []
                 # Count sc_* tool invocations for span attrs / observability.
                 # ADK 2.10's Event.get_function_calls() is the documented way
                 # to read tool calls off an event; fall back to reading
@@ -805,6 +970,13 @@ class ChannelVoiceAgent:
             except Exception:  # noqa: BLE001
                 log.debug("runner.close() failed", exc_info=True)
 
+        aux_usage: list[dict] = []
+        grounded = (_grounded_ratio(message_text, final_supports) if web_search_queries > 0 else None)
+        if vendor_search is not None:
+            web_search_queries = vendor_search.search_calls
+            query_list, sources = list(vendor_search.queries), list(vendor_search.sources)
+            aux_usage = list(vendor_search.usage)
+            grounded = None  # no grounding supports off Gemini
         if web_search_queries > 0:
             log.info("agent turn used google_search: web_search.queries=%d", web_search_queries)
         any_failed = any(getattr(r, "exit_code", 0) != 0 for r in tool.results)
@@ -818,6 +990,13 @@ class ChannelVoiceAgent:
             sandbox_attempts=tool.attempts,
             sc_state=sc_state,
             web_search_queries=web_search_queries,
+            web_search_query_list=query_list,
+            web_search_sources=sources,
+            grounded_ratio=grounded,
+            aux_usage=aux_usage,
+            input_tokens=tokens["in"],
+            output_tokens=tokens["out"],
+            thinking_tokens=tokens["think"],
             hangar_edits=edit_tools.edits if edit_tools is not None else 0,
             hangar_edit_calls=list(edit_tools.calls) if edit_tools is not None else [],
         )

@@ -278,6 +278,18 @@ class AgentServicer(agent_pb2_grpc.AgentServicer):
                 span.set_attribute(
                     "web_search.queries", int(getattr(result, "web_search_queries", 0) or 0),
                 )
+                # What was searched, which sites came back, and how much of
+                # the final reply they back up (2026-12-09 Wikelo incident).
+                # Only on turns that searched; string arrays, never truncated.
+                query_list = getattr(result, "web_search_query_list", None) or []
+                if query_list:
+                    span.set_attribute("web_search.query_list", list(query_list))
+                sources = getattr(result, "web_search_sources", None) or []
+                if sources:
+                    span.set_attribute("web_search.sources", list(sources))
+                grounded = getattr(result, "grounded_ratio", None)
+                if grounded is not None:
+                    span.set_attribute("web_search.grounded_ratio", float(grounded))
                 # Hangar chat edits: successful writes (that changed
                 # something) the turn made to the speaker's own hangar.
                 span.set_attribute("hangar.edits", int(getattr(result, "hangar_edits", 0) or 0))

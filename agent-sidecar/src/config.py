@@ -105,6 +105,20 @@ class Config:
     agent_request_timeout_seconds: float | None = 300.0
     agent_request_timeout_retries: int = 1
 
+    # Gemini thinking level for the agent's model requests (AGENT_THINKING_LEVEL;
+    # 2026-12-09 reasoning eval). None = the model's own default (medium on
+    # gemini-3.8-flash, high on gemini-4-*). Unknown values fall back to None so
+    # a typo can't 400 every turn; the model still rejects a level it doesn't
+    # support (e.g. minimal on gemini-3.8-flash, xhigh on 3.x).
+    agent_thinking_level: str | None = None
+
+    # Search model behind the web_search function tool that non-Gemini agent
+    # models get (src/web_search_tool.py; ADK's google_search is Gemini-only).
+    # The agent model's own vendor runs the search: Anthropic web search for
+    # anthropic/* models, OpenAI web search for openai/* models.
+    agent_search_model_anthropic: str = "claude-haiku-5-5"
+    agent_search_model_openai: str = "gpt-6-luna"
+
     # SDK-level HTTP retry (agent._gemini_retry_options), from the AGENT_RETRY_*
     # sandbox-config keys. Those keys were never read before (the options were
     # hardcoded); defaults equal the old hardcoded values.
@@ -198,6 +212,14 @@ def _retry_settings() -> dict:
     }
 
 
+_THINKING_LEVELS = ("minimal", "low", "medium", "high", "xhigh")
+
+
+def _thinking_level() -> str | None:
+    raw = (os.environ.get("AGENT_THINKING_LEVEL") or "").strip().lower()
+    return raw if raw in _THINKING_LEVELS else None
+
+
 def load() -> Config:
     return Config(
         **_hangar_settings(),
@@ -211,6 +233,9 @@ def load() -> Config:
         agent_health_cooldown_seconds=float(os.environ.get("AGENT_HEALTH_COOLDOWN_SECONDS", "60")),
         agent_chat_timeout_seconds=float(os.environ.get("AGENT_CHAT_TIMEOUT_SECONDS", "540")),
         agent_web_search_enabled=os.environ.get("AGENT_WEB_SEARCH_ENABLED", "true").strip().lower() in ("true", "1", "yes"),
+        agent_thinking_level=_thinking_level(),
+        agent_search_model_anthropic=os.environ.get("AGENT_SEARCH_MODEL_ANTHROPIC") or "claude-haiku-5-5",
+        agent_search_model_openai=os.environ.get("AGENT_SEARCH_MODEL_OPENAI") or "gpt-6-luna",
         mongo_uri=_resolve_mongo_uri(),
         sandbox_inline_output_chars=int(os.environ.get("SANDBOX_INLINE_OUTPUT_CHARS", "750")),
         sandbox_wall_clock_seconds=int(os.environ.get("SANDBOX_WALL_CLOCK_SECONDS", "300")),

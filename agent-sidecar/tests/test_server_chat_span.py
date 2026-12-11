@@ -179,6 +179,29 @@ def test_chat_span_records_zero_web_search_queries():
     assert s.attributes["web_search.queries"] == 0
 
 
+class _FakeAgentWithGrounding:
+    async def process_chat(self, **kw):
+        return AgentChatResult(
+            message_text="ok", execution_ids=[], any_failed=False, web_search_queries=3,
+            web_search_query_list=["wikelo favors", "wikelo rep"],
+            web_search_sources=["timesaver.gg", "expcarry.com"],
+            grounded_ratio=0.55,
+        )
+
+
+def test_chat_span_records_queries_sources_and_grounded_ratio():
+    s = _run_chat_direct(_FakeAgentWithGrounding())
+    assert list(s.attributes["web_search.query_list"]) == ["wikelo favors", "wikelo rep"]
+    assert list(s.attributes["web_search.sources"]) == ["timesaver.gg", "expcarry.com"]
+    assert s.attributes["web_search.grounded_ratio"] == 0.55
+
+
+def test_chat_span_omits_grounding_attrs_when_turn_did_not_search():
+    s = _run_chat(0)
+    for attr in ("web_search.query_list", "web_search.sources", "web_search.grounded_ratio"):
+        assert attr not in s.attributes, attr
+
+
 # --- hangar chat edits observability ------------------------------------------
 
 

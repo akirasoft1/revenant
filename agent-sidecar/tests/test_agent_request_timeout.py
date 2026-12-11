@@ -209,5 +209,5 @@ def test_agent_build_passes_request_timeout(monkeypatch):
     monkeypatch.setattr(agent, "_build_generate_content_config", spy)
     import inspect
     src = inspect.getsource(agent)
-    assert "_build_generate_content_config(request_timeout_seconds=self._config.agent_request_timeout_seconds)" in src
+    assert "request_timeout_seconds=self._config.agent_request_timeout_seconds," in src
     assert "_build_model(self._config.agent_model, self._config)" in src

@@ -19,10 +19,15 @@ def test_summarizes_googlegenai_404_compactly():
     assert "_FakeClientError" in out
 
 
-def test_truncates_very_long_messages():
-    e = Exception("x" * 500)
+def test_long_first_line_is_kept_in_full():
+    """Never truncate log messages: a 200-char cap cut Claude's 400 diagnosis
+    ("...The block is bound to a different conversation... starting at
+    messages.N") off exactly where it named the cause (2026-12-10)."""
+    tail = "starting at `messages.2`."
+    e = Exception("x" * 500 + tail)
     out = _summarize_llm_error(e, model_spec="m")
-    assert len(out) < 300
+    assert out.endswith(tail)
+    assert "x" * 500 in out
 
 
 def test_only_first_line_kept():
@@ -38,3 +43,14 @@ def test_unknown_error_shape_still_summarized():
     assert "model=openai/gpt-6-luna" in out
     assert "ValueError" in out
     assert "malformed input" in out
+
+
+def test_json_body_opening_on_the_first_line_is_kept_whole():
+    """litellm's OpenAI errors read 'OpenAIException - {' and put the JSON
+    body (type, code, message) on the following lines; first-line-only kept
+    just '{', hiding whether a 429 was rate limiting or exhausted quota."""
+    e = Exception('RateLimitError: OpenAIException - {\n  "error": {\n    "code": "rate_limit_exceeded",\n'
+                  '    "message": "Rate limit reached for gpt-6.2-sol on tokens per min"\n  }\n}')
+    out = _summarize_llm_error(e, model_spec="m")
+    assert "rate_limit_exceeded" in out and "tokens per min" in out
+    assert "\n" not in out

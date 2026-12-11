@@ -25,3 +25,7 @@ opentelemetry-instrumentation-grpc>=0.63b1
 pytest>=9.1.1
 pytest-asyncio>=1.4.0
 mongomock>=4.3.0
+# Vendor web search for non-Gemini agent models (src/web_search_tool.py).
+anthropic>=2.7.0
+# litellm caps openai <3 (same holdback as the bot's openai npm 6.x for OTel).
+openai>=2.54.0,<3

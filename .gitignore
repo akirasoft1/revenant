@@ -73,3 +73,7 @@ shiplist.json
 # project memory -- per-machine, never committed to this PUBLIC repo.
 .superpowers/
 GEMINI.md
+
+# Reasoning-eval output (replayed conversations, model answers, the live
+# channel-voice persona). Local only: never commit, never bake into an image.
+agent-sidecar/eval/.results/

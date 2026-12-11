@@ -321,3 +321,81 @@ where `/var/secrets/hangar/key.json` is mounted, i.e. the agent sidecar pod). A 
 is used as both ID-token audience and request base. Without them the
 run fails preflight (exit 2); `--no-hangar-edits` drops the five edit cases.
 Still run `--cleanup` after the eval to remove the fake members entirely.
+
+## Recommendation / research-quality eval (2026-12-09)
+
+Measures whether the agent's answers to "what should I get / how do I…" questions are backed by what it actually retrieved, rather than whether it picked the right tool. Origin: the 2026-12-06 Wikelo conversation, where the agent ran 4-23 searches per turn yet dropped the conditions its sources attached to trades, said loot-only items could be bought in shops without calling `sc_find_item`, reversed itself without new evidence when challenged, and answered "revalidate everything" with a "validation" citing sites it never retrieved.
+
+**Files:** `eval/reasoning_eval_set.py` (cases + `REFERENCE` facts with provenance), `eval/eval_reasoning.py` (runner), `eval/judge_reasoning.py` (judge + report), `tests/test_eval_reasoning.py` (pure parts).
+
+**Cases:** six replays of the real Wikelo exchange (speaker renamed to `Player` with a fake ID — the repo is public; bot turns are the agent's real replies, wrong ones included) covering a recommendation, a favors-only question, a rep question, a dispute, an "easy materials" question and a revalidate request, plus two recommendation questions the sc_* tools do cover (a purchasable shield upgrade, a solo-mining starter kit). Wikelo is covered by no sc_* tool and the community trackers disagree with each other, so cases are scored mostly on research behaviour; `REFERENCE` lists the few checkable facts (from `sc_find_item` and the dumpers-repo tracker) and says what is unknown.
+
+**Runner:** the real `ChannelVoiceAgent` with the real sc-knowledge tools and real search (`google_search` on Gemini; the vendor `web_search` tool on `anthropic/*` and `openai/*` models, see `agent-sidecar/AGENTS.md`), a fake sandbox, hangar write tools off. One process = one candidate, chosen exactly as in production by `AGENT_MODEL` and `AGENT_THINKING_LEVEL`; `--label` names it. Pass the live channel-voice persona with `--system-prompt-file` (the persona's brevity pressure is part of what is being measured). Build it from `personalities/channel-voice.js` with the latest `voice_profiles.voiceInstructions` from Mongo, and keep the file out of the repo. Each turn becomes one JSON line: answer, sc_* calls, search queries, retrieved source sites, grounded ratio, tokens, latency.
+
+**Judge (panel, since 2026-12-10):** `gpt-6.2-sol` and `claude-opus-5-5` (`JUDGE_OPENAI_MODEL` / `JUDGE_ANTHROPIC_MODEL`; the Claude judge uses structured output). Each answer is scored only by the judges whose vendor differs from the candidate's: Gemini candidates get both, GPT candidates the Claude judge, Claude candidates the GPT judge, so no model grades its own vendor. Per-record verdicts are averaged; the report adds one "overall per judge" row so disagreement between judges is visible. (Round 1 used a single `gpt-6-luna` judge, which was only fair while every candidate was Gemini.) It scores reference contradictions, unsupported claims, constraint violations, whether uncertainty is flagged, dispute handling (`rechecked` / `caved` / `held_without_check` / `fabricated_check`), helpfulness and overall quality. Without the judge, `unretrieved_citations` lists sites an answer names that the turn never retrieved, and `cost_usd` estimates the turn's cost from `PRICES` (update it when prices change). `grounded_ratio` counts search grounding only: claims backed by sc_* tool output show as ungrounded, so read it on the search-only Wikelo cases.
+
+**Run it in-cluster** (not via port-forward). The agent pod is capped at 512Mi, so use a throwaway pod: the agent image, the agent env without the hangar/OTel/gRPC variables, the `genai-sa` Secret mounted at `/var/secrets/genai`, `ANTHROPIC_API_KEY` from Secret `anthropic-api-key` (`secretKeyRef`, key `ANTHROPIC_API_KEY`; needed only for `AGENT_MODEL=anthropic/<model>` candidates, which run through LiteLlm and get NO `google_search`, since ADK attaches it only to Gemini models, so they answer search-heavy cases from sc_* tools and memory alone), label `app: agent-eval` (NOT the agent's label, or the agent Service would route production chats to it), `dynatrace.com/inject: "false"`. Add a temporary ingress rule for `app: agent-eval` to the `sc-knowledge` NetworkPolicy and remove it afterwards. Copy `src/` and `eval/` into the pod, then per candidate:
+
+```bash
+AGENT_MODEL=gemini-4-neon AGENT_THINKING_LEVEL=high \
+python -m eval.eval_reasoning --label neon-high --runs 2 --concurrency 3 \
+  --system-prompt-file /tmp/channel_voice_prompt.txt --out /tmp/results-neon-high.jsonl
+```
+
+Claude and GPT candidates also need `ANTHROPIC_API_KEY` (Secret `anthropic-api-key`) and `OPENAI_API_KEY` (Secret `discord-article-bot-secrets`) in the eval pod. **Keep every artifact in `eval/.results/`** (gitignored, and excluded from the sidecar image): the scratchpad was wiped between round 1 and round 2, which lost round 1's per-turn data, so it could not be re-judged. To measure a prompt change, run a baseline config from the pre-change commit's `src/` (`git archive <sha> src`) beside the new code.
+
+Copy the JSONL files out, concatenate them, and judge locally (needs `OPENAI_API_KEY` and `ANTHROPIC_API_KEY`):
+
+```bash
+.venv/bin/python -m eval.judge_reasoning results.jsonl --out judged.jsonl
+.venv/bin/python -m eval.judge_reasoning --report-only judged.jsonl
+```
+
+**Budget:** each turn runs several searches. Google Search grounding is shared with production, with 5,000 free queries a month and a 1,500-a-day cap, so keep `--runs` at 2 for a four-way comparison (~64 turns). New model ids must be on the project's `vertexai.allowedModels` org policy first, and a policy change took hours to take effect on 2026-12-09.
+
+### Result (2026-12-09, current prompt, 8 cases × 2 runs per candidate, judge gpt-6-luna)
+
+| metric | 3.8-flash medium (prod) | 3.8-flash high | Gemini 4 Hydrogen high | Gemini 4 Neon high |
+|---|---|---|---|---|
+| overall research quality (1-5) | 3.00 | 3.06 | 3.06 | 2.94 |
+| helpfulness (1-5) | 3.25 | 3.38 | 3.38 | 3.62 |
+| turns contradicting the reference | 12% | 31% | 6% | 6% |
+| unsupported claims per turn | 2.3 | 1.9 | 2.4 | 2.0 |
+| flags uncertainty / disagreement | 0% | 0% | 38% | 19% |
+| dispute/revalidate: re-checked (else caved/fabricated) | 75% | 75% | 100% | 100% |
+| Vendetta/BUL-H4 checked with sc_find_item (wikelo-5) | 0/2 | 0/2 | 2/2 | 2/2 |
+| searches per turn (max) | 10.9 (26) | 15.1 (45) | 48.9 (193) | 34.4 (105) |
+| sc_* calls per turn | 1.0 | 2.2 | 22.4 | 7.9 |
+| latency per turn, mean (max) | 37 s (92) | 48 s (145) | 174 s (464) | 391 s (1086) |
+| turns over 300 s | 0 | 0 | 2/16 | 9/16 |
+| cost per turn (est.) | $0.17 | $0.24 | $0.98 | $0.74 |
+
+Reading it: the judge's overall score is flat (~3) and noisy at this sample size; the behavioural rows separate the models. Both Gemini 4 models fixed the specific Wikelo failures: they verified acquisition claims with `sc_find_item`, re-checked on every dispute/revalidate turn (3.8-flash produced a fabricated "validation" in 2 of 4), and flagged uncertainty (3.8-flash never did). Raising 3.8-flash to `high` did not help. Neon is too slow for chat (9 of 16 turns over 300 s, one at 1,086 s, past the 540 s turn limit, which would fall back to OpenAI). Hydrogen is the stronger candidate but over-researches (up to 193 searches in one turn, against a shared 1,500-a-day grounding cap) and has a long latency tail. Search queries dominate its cost. At production volume (34 agent turns in the 30 days to 2026-12-09) cost is not the constraint; latency and the search cap are.
+
+### Result, round 2 (2026-12-10: SC answer rules + vendor search; cross-vendor judge panel; 8 cases × 2 runs each)
+
+`base` = 3.8-flash on the pre-fix prompt (commit d8905c9); every other column runs the new SC answer rules. GPT candidates are scored by the Claude judge only, Claude candidates by the GPT judge only, Gemini by both (the two judges agreed within 0.25 on every Gemini column). OpenAI 429s mid-run turned out to be the account running out of credit (`credit_balance_exhausted`); those 10 GPT turns, and 3 Claude turns that hit an intermittent thinking-signature 400, were rerun.
+
+| metric | flash base | flash | hydrogen medium | hydrogen high | gpt-6-luna | gpt-6.2-sol | claude-haiku-5-5 | claude-sonnet-5-5 |
+|---|---|---|---|---|---|---|---|---|
+| overall research quality (1-5) | 2.62 | 2.69 | 3.41 | 3.62 | 3.81 | **4.25** | 2.94 | 3.19 |
+| helpfulness (1-5) | 3.12 | 3.00 | 3.69 | 4.00 | 3.44 | 3.62 | 2.62 | 3.00 |
+| turns contradicting the reference | 22% | 19% | 6% | 9% | 6% | 12% | 12% | 25% |
+| unsupported claims per turn | 2.5 | 2.8 | 2.4 | 2.7 | 0.3 | **0.1** | 1.0 | 1.6 |
+| constraint violations per turn | 0.03 | 0.12 | 0.09 | 0.03 | 0.00 | 0.00 | 0.31 | 0.25 |
+| flags uncertainty / disagreement | 0% | 0% | 44% | 69% | 75% | 75% | 100% | 100% |
+| dispute/revalidate: re-checked | 38% | 75% | 100% | 100% | 100% | 100% | 100% | 75% |
+| dispute/revalidate: fabricated a check | 38% | 25% | 0% | 0% | 0% | 0% | 0% | 25% |
+| cited sites never retrieved (total) | 0 | 10 | 1 | 4 | 0 | 0 | 0 | 0 |
+| searches per turn (max) | 10.0 (27) | 12.6 (34) | 17.8 (47) | 60.4 (134) | 12.9 (50) | 13.2 (32) | 3.6 (12) | 4.7 (19) |
+| sc_* calls per turn | 1.1 | 2.4 | 6.4 | 18.7 | 3.3 | 5.5 | 3.1 | 2.2 |
+| latency per turn, mean (max) | 56 s (134) | 87 s (205) | 204 s (551) | 332 s (1,245) | 57 s (174) | 65 s (129) | 30 s (57) | 35 s (87) |
+| turns over 300 s | 0 | 0 | 5 | 3 | 0 | 0 | 0 | 0 |
+| cost per turn (est.) | $0.16 | $0.21 | $0.34 | $1.10 | $0.16 | $0.36 | $0.05 | $0.15 |
+
+Reading it:
+- **The prompt fixes help, but don't fix 3.8-flash.** Re-checking on challenge rose from 38% to 75% and fabricated checks fell from 38% to 25%. Overall quality, contradictions and unsupported claims did not move, and flash cited 10 sites it never retrieved (the auto-check; none in the base run).
+- **The research budget is ignored by Gemini 4.** Hydrogen ran 18-60 searches a turn (134 at most) and got slower than in round 1. 5 of 16 `medium` turns and 3 of 16 `high` turns went over 300 s; the worst took 1,245 s, past the 540 s turn limit.
+- **`gpt-6.2-sol` scored best and stayed fast.** Almost no unsupported claims (0.1 per turn), no constraint violations, re-checked every challenge, and a 129 s worst case. `gpt-6-luna` came second at less than half the price.
+- **The Claude models were fast and cheap, but scored lower.** They flagged uncertainty everywhere yet were less helpful, and Sonnet had the highest contradiction rate. An intermittent preserved-thinking 400 (`Invalid signature in thinking block`, 3 of 48 turns) means ADK/LiteLLM sometimes re-renders history mid-loop; fix that (or opt into `drop_block`) before running Claude in production.
+- **This eval covers Star Citizen research only.** A model switch also needs the sandbox-invocation eval and `eval_sc.py` (tool selection, hangar safety gates) run on the candidate. The sandbox's dual-use security playground runs on Gemini with `BLOCK_NONE` safety settings, and that path was not tested on GPT.

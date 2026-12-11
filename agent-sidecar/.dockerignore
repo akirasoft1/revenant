@@ -11,3 +11,4 @@ tests
 **/*.key
 **/credentials*.json
 **/*service_account*
+eval/.results
