@@ -25,7 +25,7 @@ Built by one shared method: `ChatService.buildTurnContext({...}) -> { systemProm
 
 **Sidecar internals moved to `agent-sidecar/AGENTS.md` (2026-10-12) — read it before changing the sidecar.** It holds the health breaker, K8s API timeouts, the GEAP backend and 503 retries, sandbox disposition and web search. The short form:
 - **Health means "Chat works", not "the port is open":** `Health` reports a consecutive-failure breaker over observed `Chat` outcomes, with a load-bearing half-open. Do NOT "fix" it with `healthy = self._agent is not None`, and keep the explicit `except asyncio.CancelledError` in `AgentServicer.Chat`.
-- **Gemini runs on GEAP (Vertex), not the consumer API:** `GOOGLE_CLOUD_LOCATION=global`, `GEMINI_API_KEY` blanked in the sidecar, production model `gemini-3.8-flash`. The bot's ImagenService/LyriaService still use the consumer key.
+- **Gemini runs on GEAP (Vertex), not the consumer API:** `GOOGLE_CLOUD_LOCATION=global`, `GEMINI_API_KEY` blanked in the sidecar, Gemini production model `gemini-3.8-flash` until 2026-12-11; the agent now runs `openai/gpt-6.2-sol` via LiteLlm (see `agent-sidecar/AGENTS.md`), and Gemini on GEAP is the rollback. The bot's ImagenService/LyriaService still use the consumer key.
 - **The sandbox is a LAST resort** (`TOOL_AVAILABILITY_PREAMBLE`); web search is ADK's plain `google_search`. **Never `GoogleSearchTool(bypass_multi_tools_limit=True)`** — it crashes in ADK 2.10.
 - **The exec/attach websocket ignores `_request_timeout`;** the bound is the `_install_ws_connect_timeout` monkeypatch in `k8s_client.py`, pinned by `tests/test_k8s_client_timeouts.py`.
 
