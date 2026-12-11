@@ -371,3 +371,31 @@ Copy the JSONL files out, concatenate them, and judge locally (needs `OPENAI_API
 | cost per turn (est.) | $0.17 | $0.24 | $0.98 | $0.74 |
 
 Reading it: the judge's overall score is flat (~3) and noisy at this sample size; the behavioural rows separate the models. Both Gemini 4 models fixed the specific Wikelo failures: they verified acquisition claims with `sc_find_item`, re-checked on every dispute/revalidate turn (3.8-flash produced a fabricated "validation" in 2 of 4), and flagged uncertainty (3.8-flash never did). Raising 3.8-flash to `high` did not help. Neon is too slow for chat (9 of 16 turns over 300 s, one at 1,086 s, past the 540 s turn limit, which would fall back to OpenAI). Hydrogen is the stronger candidate but over-researches (up to 193 searches in one turn, against a shared 1,500-a-day grounding cap) and has a long latency tail. Search queries dominate its cost. At production volume (34 agent turns in the 30 days to 2026-12-09) cost is not the constraint; latency and the search cap are.
+
+### Result, round 2 (2026-12-10: SC answer rules + vendor search; cross-vendor judge panel; 8 cases × 2 runs each)
+
+`base` = 3.8-flash on the pre-fix prompt (commit d8905c9); every other column runs the new SC answer rules. GPT candidates are scored by the Claude judge only, Claude candidates by the GPT judge only, Gemini by both (the two judges agreed within 0.25 on every Gemini column). OpenAI 429s mid-run turned out to be the account running out of credit (`credit_balance_exhausted`); those 10 GPT turns, and 3 Claude turns that hit an intermittent thinking-signature 400, were rerun.
+
+| metric | flash base | flash | hydrogen medium | hydrogen high | gpt-6-luna | gpt-6.2-sol | claude-haiku-5-5 | claude-sonnet-5-5 |
+|---|---|---|---|---|---|---|---|---|
+| overall research quality (1-5) | 2.62 | 2.69 | 3.41 | 3.62 | 3.81 | **4.25** | 2.94 | 3.19 |
+| helpfulness (1-5) | 3.12 | 3.00 | 3.69 | 4.00 | 3.44 | 3.62 | 2.62 | 3.00 |
+| turns contradicting the reference | 22% | 19% | 6% | 9% | 6% | 12% | 12% | 25% |
+| unsupported claims per turn | 2.5 | 2.8 | 2.4 | 2.7 | 0.3 | **0.1** | 1.0 | 1.6 |
+| constraint violations per turn | 0.03 | 0.12 | 0.09 | 0.03 | 0.00 | 0.00 | 0.31 | 0.25 |
+| flags uncertainty / disagreement | 0% | 0% | 44% | 69% | 75% | 75% | 100% | 100% |
+| dispute/revalidate: re-checked | 38% | 75% | 100% | 100% | 100% | 100% | 100% | 75% |
+| dispute/revalidate: fabricated a check | 38% | 25% | 0% | 0% | 0% | 0% | 0% | 25% |
+| cited sites never retrieved (total) | 0 | 10 | 1 | 4 | 0 | 0 | 0 | 0 |
+| searches per turn (max) | 10.0 (27) | 12.6 (34) | 17.8 (47) | 60.4 (134) | 12.9 (50) | 13.2 (32) | 3.6 (12) | 4.7 (19) |
+| sc_* calls per turn | 1.1 | 2.4 | 6.4 | 18.7 | 3.3 | 5.5 | 3.1 | 2.2 |
+| latency per turn, mean (max) | 56 s (134) | 87 s (205) | 204 s (551) | 332 s (1,245) | 57 s (174) | 65 s (129) | 30 s (57) | 35 s (87) |
+| turns over 300 s | 0 | 0 | 5 | 3 | 0 | 0 | 0 | 0 |
+| cost per turn (est.) | $0.16 | $0.21 | $0.34 | $1.10 | $0.16 | $0.36 | $0.05 | $0.15 |
+
+Reading it:
+- **The prompt fixes help, but don't fix 3.8-flash.** Re-checking on challenge rose from 38% to 75% and fabricated checks fell from 38% to 25%. Overall quality, contradictions and unsupported claims did not move, and flash cited 10 sites it never retrieved (the auto-check; none in the base run).
+- **The research budget is ignored by Gemini 4.** Hydrogen ran 18-60 searches a turn (134 at most) and got slower than in round 1. 5 of 16 `medium` turns and 3 of 16 `high` turns went over 300 s; the worst took 1,245 s, past the 540 s turn limit.
+- **`gpt-6.2-sol` scored best and stayed fast.** Almost no unsupported claims (0.1 per turn), no constraint violations, re-checked every challenge, and a 129 s worst case. `gpt-6-luna` came second at less than half the price.
+- **The Claude models were fast and cheap, but scored lower.** They flagged uncertainty everywhere yet were less helpful, and Sonnet had the highest contradiction rate. An intermittent preserved-thinking 400 (`Invalid signature in thinking block`, 3 of 48 turns) means ADK/LiteLLM sometimes re-renders history mid-loop; fix that (or opt into `drop_block`) before running Claude in production.
+- **This eval covers Star Citizen research only.** A model switch also needs the sandbox-invocation eval and `eval_sc.py` (tool selection, hangar safety gates) run on the candidate. The sandbox's dual-use security playground runs on Gemini with `BLOCK_NONE` safety settings, and that path was not tested on GPT.
