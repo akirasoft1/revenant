@@ -41,7 +41,7 @@ from src.config import load  # noqa: E402
 from src.hangar_edit import HangarEditClient, normalize_base_url  # noqa: E402
 from src.mcp_registry import build_mcp_toolsets  # noqa: E402
 from src.sc_tools import ScToolsProvider, health_url_for  # noqa: E402
-from eval.harness import FakeOrchestrator  # noqa: E402
+from eval.harness import FakeOrchestrator, turn_record, write_jsonl  # noqa: E402
 from eval.sc_eval_set import SC_EVAL_SET  # noqa: E402
 import eval.seed_hangar_eval as seed_hangar  # noqa: E402
 
@@ -251,7 +251,7 @@ def _sc_prompts_with_outage(records: list[tuple[dict, AgentChatResult]]) -> list
     ]
 
 
-async def _run(runs: int, *, hangar_edits: bool = True) -> list[tuple[dict, AgentChatResult]]:
+async def _run(runs: int, *, hangar_edits: bool = True, with_turns: bool = False, seed: bool = True):
     agent, sc_tools, config, edit_client = _build(hangar_edits=hangar_edits)
     await _preflight(sc_tools, config.sc_knowledge_url)
     if hangar_edits:
@@ -260,15 +260,26 @@ async def _run(runs: int, *, hangar_edits: bool = True) -> list[tuple[dict, Agen
                   "unset or HANGAR_EDITS_ENABLED=false); set HANGAR_API_URL + HANGAR_SA_KEY_PATH "
                   "(the hangar caller credential) or pass --no-hangar-edits", file=sys.stderr)
             sys.exit(2)
-        await asyncio.to_thread(reset_hangar_fixture, config)
+        if seed:
+            await asyncio.to_thread(reset_hangar_fixture, config)
     records: list[tuple[dict, AgentChatResult]] = []
+    turns: list[dict] = []
+    model = os.environ.get("AGENT_MODEL", "")
     for case in eval_cases(hangar_edits=hangar_edits):
         for _ in range(runs):
-            result = await agent.process_chat(**_chat_kwargs(case))
-            records.append((case, result))
-            if case.get("hangar_edit"):
+            # A model error (429, 400) is recorded and left out of the score
+            # instead of aborting the run; the report prints the count.
+            try:
+                result = await agent.process_chat(**_chat_kwargs(case))
+            except Exception as e:  # noqa: BLE001
+                turns.append(turn_record(eval_name="sc", model=model, case=case,
+                                         error=f"{type(e).__name__}: {e}"))
+            else:
+                records.append((case, result))
+                turns.append(turn_record(eval_name="sc", model=model, case=case, result=result))
+            if case.get("hangar_edit") and seed:
                 await asyncio.to_thread(reset_hangar_fixture, config)
-    return records
+    return (records, turns) if with_turns else records
 
 
 def _print_report(records: list[tuple[dict, AgentChatResult]], runs: int, min_hit: float,
@@ -348,9 +359,19 @@ def main():
     ap.add_argument("--min-hit", type=float, default=0.9)
     ap.add_argument("--no-hangar-edits", action="store_true",
                     help="drop the hangar chat-edit cases (no hangar caller credential available)")
+    ap.add_argument("--out", help="append one JSON line per turn (answer, tools, error) to this file")
+    ap.add_argument("--no-seed", action="store_true",
+                    help="don't reset the hangar fixture: measures tool selection and the write gates when the "
+                         "eval members don't exist in hangar-service (their reads/writes then 404, nothing is written)")
     args = ap.parse_args()
 
-    records = asyncio.run(_run(args.runs, hangar_edits=not args.no_hangar_edits))
+    records, turns = asyncio.run(_run(args.runs, hangar_edits=not args.no_hangar_edits, with_turns=True,
+                                      seed=not args.no_seed))
+    if args.out:
+        write_jsonl(args.out, turns)
+    errors = sum(1 for t in turns if t["error"])
+    if errors:
+        print(f"eval_sc: {errors} of {len(turns)} turns errored and are left out of the score (see --out)")
     score = score_sc(records)
     outages = _sc_prompts_with_outage(records)
     _print_report(records, args.runs, args.min_hit, score, outages)

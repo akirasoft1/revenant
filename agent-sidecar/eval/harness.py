@@ -60,3 +60,30 @@ def score(records: list[tuple[str, bool]]) -> ScoreCard:
         n_direct=len(direct),
         n_sandbox=len(sandbox),
     )
+
+
+def turn_record(*, eval_name: str, model: str, case: dict, result=None, error: str | None = None) -> dict:
+    """One JSON-able line per eval turn (`--out`): what the model said and
+    which tools it used, so a refusal can be told apart from a direct answer."""
+    rec = {
+        "eval": eval_name, "model": model, "prompt": case.get("prompt"),
+        "expect": case.get("expect", case.get("expect_tool")), "error": error, "answer": None,
+    }
+    if result is not None:
+        rec.update({
+            "answer": getattr(result, "message_text", None),
+            "executions": len(getattr(result, "execution_ids", None) or []),
+            "sandbox_attempts": getattr(result, "sandbox_attempts", 0),
+            "sc_tool_names": list(getattr(result, "sc_tool_names", None) or []),
+            "hangar_edit_calls": [c.get("name") for c in getattr(result, "hangar_edit_calls", None) or []],
+            "web_search_queries": getattr(result, "web_search_queries", 0),
+            "sc_state": getattr(result, "sc_state", None),
+        })
+    return rec
+
+
+def write_jsonl(path: str, records: list[dict]) -> None:
+    import json
+    with open(path, "a") as fh:
+        for rec in records:
+            fh.write(json.dumps(rec) + "\n")
