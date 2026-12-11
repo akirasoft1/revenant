@@ -69,3 +69,22 @@ def test_sc_eval_skips_errored_turns(monkeypatch):
     records, turns = asyncio.run(SC._run(2, hangar_edits=False, with_turns=True))
     assert len(records) == 1
     assert [t["error"] for t in turns] == [None, "RuntimeError: 400 bad"]
+
+
+def test_sc_eval_no_seed_skips_every_fixture_reset(monkeypatch):
+    """--no-seed (2026-12-11): the eval members don't exist in the split-out
+    hangar service, so the run measures tool selection and the write gates
+    against 404s instead of resetting a fixture it cannot create."""
+    agent = _Agent([_result(), _result()])
+    cfg = NS(sc_knowledge_url="u")
+    resets = []
+
+    async def no_preflight(*a, **k):
+        return None
+    monkeypatch.setattr(SC, "_build", lambda hangar_edits=True: (agent, None, cfg, object()))
+    monkeypatch.setattr(SC, "_preflight", no_preflight)
+    monkeypatch.setattr(SC, "reset_hangar_fixture", lambda c: resets.append(c))
+    monkeypatch.setattr(SC, "eval_cases", lambda hangar_edits=True: [
+        {"prompt": "q", "expect_tool": "hangar_fit", "hangar_edit": True}])
+    records, _ = asyncio.run(SC._run(2, hangar_edits=True, with_turns=True, seed=False))
+    assert len(records) == 2 and resets == []

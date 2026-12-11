@@ -71,13 +71,41 @@ class UrllibHttp:
             return status, raw.decode(errors="replace")
 
 
-def mint_id_token(audience: str, key_path: str) -> str:
-    """Google ID token for `audience` from the service-account key file."""
-    import google.auth.transport.requests
-    from google.oauth2 import service_account
+_IMPERSONATION_URL_RE = r"/serviceAccounts/([^/:]+):generateAccessToken$"
+_CLOUD_PLATFORM_SCOPE = "https://www.googleapis.com/auth/cloud-platform"
 
-    creds = service_account.IDTokenCredentials.from_service_account_file(
-        key_path, target_audience=audience)
+
+def _id_token_credentials(key_path: str, audience: str):
+    """ID-token credentials for `audience`, the same way production builds them
+    (src/hangar_edit.py `_default_credentials_factory`; copied because this
+    script runs standalone, piped over stdin). The file's `type` picks the
+    flow: `external_account` (Workload Identity Federation, production since
+    2026-11) impersonates the caller SA once with the email claim; a
+    service-account key signs the token itself."""
+    import re
+
+    with open(key_path, encoding="utf-8") as f:
+        info = json.load(f)
+    if isinstance(info, dict) and info.get("type") == "external_account":
+        from google.auth import identity_pool, impersonated_credentials
+        match = re.search(_IMPERSONATION_URL_RE, str(info.get("service_account_impersonation_url") or ""))
+        if not match:
+            raise HangarSeedError(f"{key_path}: external_account file has no service_account_impersonation_url")
+        plain = {k: v for k, v in info.items()
+                 if k not in ("service_account_impersonation_url", "service_account_impersonation")}
+        source = identity_pool.Credentials.from_info(plain, scopes=[_CLOUD_PLATFORM_SCOPE])
+        target = impersonated_credentials.Credentials(
+            source_credentials=source, target_principal=match.group(1), target_scopes=[_CLOUD_PLATFORM_SCOPE])
+        return impersonated_credentials.IDTokenCredentials(target, target_audience=audience, include_email=True)
+    from google.oauth2 import service_account
+    return service_account.IDTokenCredentials.from_service_account_file(key_path, target_audience=audience)
+
+
+def mint_id_token(audience: str, key_path: str) -> str:
+    """Google ID token for `audience` from the hangar caller credential file."""
+    import google.auth.transport.requests
+
+    creds = _id_token_credentials(key_path, audience)
     creds.refresh(google.auth.transport.requests.Request())
     return creds.token
 

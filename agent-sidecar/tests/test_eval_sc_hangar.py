@@ -348,3 +348,34 @@ def test_seed_script_docs_name_the_agent_pod():
     assert "deploy/discord-article-bot-agent" in doc
     assert "hangar-wif-credentials" in doc
     assert "Node-only" in doc  # says why not the bot pod
+
+
+# --- seed script credentials (2026-12-11: the hangar caller moved to WIF) ---
+
+def test_seed_credentials_follow_the_production_wif_flow(tmp_path):
+    """The seed/reset helper must mint its ID token the same way production
+    does: an external_account file -> one impersonation hop to the caller SA,
+    email claim included. It used to accept only an SA key, so seeding broke
+    once the key was deleted in favour of Workload Identity Federation."""
+    import json as _json
+    from google.auth import impersonated_credentials
+    from eval.seed_hangar_eval import _id_token_credentials
+
+    token_file = tmp_path / "token"
+    token_file.write_text("jwt")
+    key = tmp_path / "key.json"
+    key.write_text(_json.dumps({
+        "type": "external_account",
+        "audience": "//iam.googleapis.com/projects/1/locations/global/workloadIdentityPools/p/providers/r",
+        "subject_token_type": "urn:ietf:params:oauth:token-type:jwt",
+        "token_url": "https://sts.googleapis.com/v1/token",
+        "credential_source": {"file": str(token_file)},
+        "service_account_impersonation_url": "https://iamcredentials.googleapis.com/v1/projects/-/"
+                                             "serviceAccounts/hangar-caller@x.iam.gserviceaccount.com:generateAccessToken",
+    }))
+    creds = _id_token_credentials(str(key), "https://hangar.aklabs.io")
+    assert isinstance(creds, impersonated_credentials.IDTokenCredentials)
+    assert creds._include_email is True
+    assert creds._target_credentials._target_principal == "hangar-caller@x.iam.gserviceaccount.com"
+    # the source is the plain federated token: impersonation happens once
+    assert creds._target_credentials._source_credentials._service_account_impersonation_url is None

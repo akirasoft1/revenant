@@ -278,6 +278,8 @@ hangar tools (so `tool_hit_rate` still measures selection), but the answers
 are about an empty hangar. The sc-knowledge response cache is 30s, so wait
 that long after seeding if a probe already read the hangar.
 
+**Since 2026-12-11:** the seed script mints its token the same way production does (`external_account` / Workload Identity Federation → one hop to `hangar-caller@`); it used to accept only a service-account key and broke when that key was deleted. **The two eval members do not exist in the split-out hangar service** (`sc-hangar`; reads return 404 "no such member"), so seeding currently fails. Until they are recreated there (in org cAd), run with `--no-seed`: the model still calls the hangar read and edit tools, so `tool_hit_rate`, `expect_member_id` and the unprompted-call/edit gates are still measured, while every read/write 404s and nothing is written. Both evals also take `--out <file>` (one JSON line per turn: answer, tools, error), and a model error is recorded and left out of the score instead of aborting the run.
+
 Do NOT wire into CI (needs creds + spend + a live port-forward); it's an
 on-demand tuning/regression tool, run the same way as
 `eval_sandbox_invocation.py`.
