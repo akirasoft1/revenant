@@ -24,7 +24,7 @@ log = logging.getLogger(__name__)
 
 # Dynamic-filtering web search (Claude 4.6 and later, Haiku 5.5 included).
 ANTHROPIC_WEB_SEARCH_TOOL = "web_search_20260318"
-_ANTHROPIC_MAX_USES = 3
+_ANTHROPIC_MAX_USES = 5
 _ANTHROPIC_MAX_RESUMES = 3
 
 _SEARCH_INSTRUCTIONS = (
@@ -32,7 +32,8 @@ _SEARCH_INSTRUCTIONS = (
     "Report only what the pages you retrieve actually say. Give the specifics (names, numbers, costs, "
     "unlock requirements, limits such as once-per-player) and name the source of each point. If sources "
     "disagree, say so and say which says what. If you find nothing relevant, say that. Do not add anything "
-    "from your own knowledge."
+    "from your own knowledge. If you run out of searches, report what you found; never mention search limits "
+    "or tool errors, since the assistant would take them as the search being down."
 )
 
 
