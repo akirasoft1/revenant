@@ -109,10 +109,14 @@ def _summarize_llm_error(exc: BaseException, model_spec: str) -> str:
     code = getattr(exc, "code", None) or getattr(exc, "status_code", None)
     status = getattr(exc, "status", None)
     msg = str(exc)
-    # Trim to the first line and ~200 chars to keep the log line readable.
-    first_line = msg.splitlines()[0] if msg else ""
-    if len(first_line) > 200:
-        first_line = first_line[:197] + "..."
+    # First line only (later lines are the retry wrapper's stack trace), and
+    # never shortened: provider diagnoses put the cause at the end of the line.
+    lines = msg.splitlines() if msg else [""]
+    first_line = lines[0]
+    if first_line.rstrip().endswith(("{", "[")):
+        # A JSON error body opens on the first line (litellm's
+        # "OpenAIException - {"): keep all of it, on one line.
+        first_line = " ".join(line.strip() for line in lines)
     parts = [f"model={model_spec}"]
     if code is not None:
         parts.append(f"status={code}")
