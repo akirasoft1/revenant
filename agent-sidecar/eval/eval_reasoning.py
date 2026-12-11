@@ -61,6 +61,8 @@ def record_for(*, label, config, case, run, result=None, error=None, latency_s=0
             "input_tokens": result.input_tokens,
             "output_tokens": result.output_tokens,
             "thinking_tokens": result.thinking_tokens,
+            # helper models (the web_search tool's search model on non-Gemini agents)
+            "aux_usage": list(getattr(result, "aux_usage", None) or []),
         })
     return rec
 
