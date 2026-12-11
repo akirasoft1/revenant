@@ -179,3 +179,23 @@ def test_search_backend_helper_is_the_one_in_agent():
 def test_generate_content_config_thinking_param_unchanged():
     # still accepted for Gemini; None means no thinking_config
     assert _build_generate_content_config(thinking_level=None).thinking_config is None
+
+
+# --- request bounds on the LiteLlm path (2026-12-11, before the GPT switch) ---
+
+def test_litellm_model_gets_request_timeout_and_retries(monkeypatch):
+    """The Gemini path bounds each request (http_options timeout +
+    TimeoutRetryingGemini) and retries 429/5xx in the SDK; neither applies to
+    LiteLlm, so a hung OpenAI request would only end at the 540 s turn limit.
+    The same knobs are passed to litellm instead."""
+    _env(monkeypatch, AGENT_REQUEST_TIMEOUT_SECONDS="300", AGENT_RETRY_ATTEMPTS="5")
+    m = _build_model("openai/gpt-6.2-sol", load())
+    assert m._additional_args.get("timeout") == 300.0
+    assert m._additional_args.get("num_retries") == 4  # attempts include the first call
+
+
+def test_litellm_model_without_timeout_sends_none(monkeypatch):
+    _env(monkeypatch, AGENT_REQUEST_TIMEOUT_SECONDS="0", AGENT_RETRY_ATTEMPTS="1")
+    m = _build_model("openai/gpt-6.2-sol", load())
+    assert "timeout" not in m._additional_args
+    assert m._additional_args.get("num_retries") == 0

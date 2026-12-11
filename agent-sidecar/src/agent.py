@@ -304,7 +304,17 @@ def _build_model(model_spec: str, config=None):
     # branch turns that into budget_tokens for models it doesn't know are
     # adaptive-only, which Claude 5.5 models reject with a 400.
     level = getattr(config, "agent_thinking_level", None) if config is not None else None
-    return LiteLlm(model=spec, **({"reasoning_effort": level} if level else {}))
+    kwargs = {"reasoning_effort": level} if level else {}
+    if config is not None:
+        # The Gemini-only request bounds (http_options timeout,
+        # TimeoutRetryingGemini, SDK retry on 429/5xx) don't reach LiteLlm, so
+        # the same knobs go to litellm: a per-request timeout and its retries
+        # (AGENT_RETRY_ATTEMPTS counts the first call).
+        timeout = getattr(config, "agent_request_timeout_seconds", None)
+        if timeout:
+            kwargs["timeout"] = float(timeout)
+        kwargs["num_retries"] = max(0, int(getattr(config, "agent_retry_attempts", 1)) - 1)
+    return LiteLlm(model=spec, **kwargs)
 
 TOOL_AVAILABILITY_PREAMBLE = """
 You have access to a sandboxed Linux environment via the run_in_sandbox tool:
