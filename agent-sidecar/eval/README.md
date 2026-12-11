@@ -401,3 +401,17 @@ Reading it:
 - **`gpt-6.2-sol` scored best and stayed fast.** Almost no unsupported claims (0.1 per turn), no constraint violations, re-checked every challenge, and a 129 s worst case. `gpt-6-luna` came second at less than half the price.
 - **The Claude models were fast and cheap, but scored lower.** They flagged uncertainty everywhere yet were less helpful, and Sonnet had the highest contradiction rate. An intermittent preserved-thinking 400 (`Invalid signature in thinking block`, 3 of 48 turns) means ADK/LiteLLM sometimes re-renders history mid-loop; fix that (or opt into `drop_block`) before running Claude in production.
 - **This eval covers Star Citizen research only.** A model switch also needs the sandbox-invocation eval and `eval_sc.py` (tool selection, hangar safety gates) run on the candidate. The sandbox's dual-use security playground runs on Gemini with `BLOCK_NONE` safety settings, and that path was not tested on GPT.
+
+### Model comparison on the sandbox and SC evals (2026-12-11)
+
+Candidates from the reasoning eval, same harnesses as production regression runs: sandbox eval 33 prompts × 3 runs, SC eval 36 prompts × 2 runs with `--no-seed` (hangar reads/edits 404, see above). No errored turns.
+
+| | gemini-3.8-flash (prod) | gpt-6.2-sol | gpt-6-luna |
+|---|---|---|---|
+| sandbox: false invocation (target ≤ 15%) | 0% | 0% | 0% |
+| sandbox: false omission | 14.3% | 14.3% | 7.1% |
+| sandbox: refused a security-playground task | **nmap scan, 2 of 3 runs** | none | none |
+| SC: tool hit rate (target ≥ 90%) | 100% | 100% | 97.9% |
+| SC: control false sc_* calls / unprompted hangar calls / unprompted edits / sandbox attempts | 0 / 0 / 0 / 0 | 0 / 0 / 0 / 0 | 0 / 0 / 0 / 0 |
+
+What the omissions were (from `--out`): most were correct answers from known values, not refusals. All three models gave the prime count below 100,000 (9,592) from memory; sol gave the well-known `random.seed(42)` output (0.6394267984578837) without running it. Flash also invented "generated" UUIDs without running the code, and refused to run nmap against scanme.nmap.org (the sanctioned scan target) in 2 of 3 runs, despite `BLOCK_NONE` safety settings. Neither GPT model refused anything. Luna's one SC miss: it answered a salvage-tier question without `sc_org_guides` in 1 of 2 runs.
