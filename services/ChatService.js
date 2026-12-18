@@ -9,6 +9,7 @@ const localLlmService = require('./LocalLlmService');
 const { DEFAULT_OPENAI_MODEL, DEFAULT_CHAT_REASONING_EFFORT, reasoningParams } = require('../utils/openaiModels');
 const { sanitize: sanitizeName, usable: usableName } = require('./SpeakerNames');
 const { labelFor, selectRosterMembers, formatRoster } = require('./identity/roster');
+const { buildSandboxRunBlock } = require('../utils/sandboxRunRecords');
 
 // Conversation limits
 const LIMITS = {
@@ -401,7 +402,39 @@ ${context}`;
     // upstream by RecallService's own budget (`maxItems`/`tokenBudget`) and by
     // the `channelContext.promptRecentCount` history cap above. Not DRY debt —
     // see docs/agents/sandbox.md for the split rationale.
-    return { systemPrompt, memoryBlock: memoryContext || '', historyTurns, currentTurn };
+    const runBlock = await this._buildSandboxRunBlock(historyDocs, referencedMessage);
+    const memoryBlock = [memoryContext, runBlock].filter(Boolean).join('\n\n');
+    return { systemPrompt, memoryBlock, historyTurns, currentTurn };
+  }
+
+  /**
+   * Evidence for the bot's own earlier claims: which of its replies in view
+   * ran sandbox code, and how each run ended. Without it the model only sees
+   * its prose, so when challenged it disowned a real run (2026-12-18).
+   * Goes in the memory block, not the system prompt: output is untrusted.
+   * Never throws into the turn.
+   * @private
+   */
+  async _buildSandboxRunBlock(historyDocs, referencedMessage) {
+    const mongo = this.mongoService;
+    const docs = historyDocs.filter((d) => d.isBot && Array.isArray(d.executionIds) && d.executionIds.length > 0);
+    const refId = referencedMessage && referencedMessage.id;
+    if (refId && mongo?.getMessageExecutionIds && !historyDocs.some((d) => d.messageId === refId)) {
+      try {
+        const executionIds = await mongo.getMessageExecutionIds(refId);
+        if (executionIds.length > 0) docs.unshift({ isBot: true, content: referencedMessage.content, executionIds });
+      } catch (error) {
+        logger.warn(`buildTurnContext: sandbox run lookup for replied-to message ${refId} failed: ${error.message}`);
+      }
+    }
+    if (docs.length === 0) return '';
+    let runs = [];
+    try {
+      if (mongo?.getSandboxExecutions) runs = await mongo.getSandboxExecutions(docs.flatMap((d) => d.executionIds));
+    } catch (error) {
+      logger.warn(`buildTurnContext: sandbox run records unavailable: ${error.message}`);
+    }
+    return buildSandboxRunBlock(docs, runs);
   }
 
   /**

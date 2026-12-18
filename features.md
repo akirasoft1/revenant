@@ -148,6 +148,7 @@ Parallel music generation surface via ElevenLabs' `POST /v1/music` (Compose Musi
 - **Concurrency Caps**: 2 simultaneous executions per user, 15 cluster-wide; over-limit calls return immediately with a typed reason.
 - **Per-Turn Tool Budget**: Configurable cap on `run_in_sandbox` calls per agent turn (default 8) so a single message cannot loop infinitely.
 - **Reaction Reveal**: React to a bot reply with 🔍 / 📜 / 🐛 to attach the source code, stdout (+stderr if non-empty), or stderr-only of the latest sandbox call.
+- **Sandbox Run Records**: The bot sees the logged outcome of code it ran for its earlier replies, so it can confirm or correct its own claims when asked
 - **Trace Storage**: Every execution lands in MongoDB `sandbox_executions` with full code/stdout/stderr/egress events. Retention loop demotes traces older than the most recent N per user (default 50) to a thin audit-only form.
 - **Graceful Fallback**: When the sidecar is unhealthy or `AGENT_ENABLED=false`, the bot uses the existing direct-OpenAI path. No restart needed to flip.
 - **Honest Health**: The sidecar's `Health` RPC reports whether `Chat` is actually working, not merely whether the gRPC port is open — a consecutive-failure circuit breaker (default 3) trips it, and after a cooldown (default 60s) it reports healthy again to admit one trial call, so a recovered backend re-enables the agent path without a restart.

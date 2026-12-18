@@ -246,7 +246,7 @@ flowchart LR
 - **What gets written after a turn.** Every path records both sides in `channel_messages` and feeds `ChannelContextService` (hot buffer → Qdrant `channel_conversations` batch index every 5 min, plus periodic Mem0 *shared* channel-fact extraction). Personal Mem0 memories, `chat_conversations` and `token_usage` are written **only on the direct-OpenAI fallback path** — the agent path (nearly all production chat) writes none of them.
 - **Each media-gen service owns its own `CostService` instance.** `/stats` reads `token_usage` and does not yet show media-gen rows (Approach B below).
 - **Slash commands take services as constructor args**, so `scripts/registerCommands.js` can build the schema with `null` services. Registration replaces the whole command set: running it without `HANGAR_API_URL` drops `/hangar`.
-- **`SandboxTraceService`** reads what the agent sidecar writes to `sandbox_executions`; `ReactionHandler` serves 🔍 / 📜 / 🐛 reveals from it. (The trace store has been silent since 2026-07-02 — a known defect.)
+- **`SandboxTraceService`** reads what the agent sidecar writes to `sandbox_executions`; `ReactionHandler` serves 🔍 / 📜 / 🐛 reveals from it. `ChatService` also reads it to show the model its own past runs ("Sandbox run records", see `docs/agents/sandbox.md`).
 
 ---
 
@@ -564,7 +564,6 @@ flowchart TB
 - **Approach B — `MediaGenBase` refactor.** `ImagenService`, `VeoService`, `LyriaService` and `ElevenLabsMusicService` duplicate plumbing (enabled checks, error shaping, attachments, per-call cost). Lift it into a base class and hoist a single `CostService` into `bot.js`, so cost figures are unified.
 - **MongoDB-backed media-gen records for `/stats`.** `/stats` reads `token_usage` only; flat-fee media-gen calls don't appear.
 - **Personal Mem0 writes on the agent path.** Agent-path turns don't call `_storeMemories`, so per-user long-term memory only grows from explicit `/remember` and the rare fallback turn. Decide whether the agent path should write it (memory is a core feature).
-- **Sandbox trace store is silent** (no `sandbox_executions` rows since 2026-07-02), so the 🔍 / 📜 / 🐛 reaction reveal is likely broken.
 - **Voice-profile regen-pipeline hardening.** `scripts/prompt-tuning/` (see its [README](../scripts/prompt-tuning/README.md)) iterates on the `personalities/channel-voice.js` template offline; synthesis-prompt tightening, a topic-bleed filter and eval-gated rotation are still outstanding.
 - **Qdrant index startup catch-up.** In-memory buffer rehydration from MongoDB ships, but up to `CHANNEL_CONTEXT_BATCH_INTERVAL` minutes of messages can miss the Qdrant semantic index after an unclean shutdown. A startup catch-up from `channel_messages` would close it.
 - **MediaGen integration checklist.** A new secret-backed service needs both the `secret.yaml` key and the `deployment.yaml` `secretKeyRef` binding; PR #79 missed the second.

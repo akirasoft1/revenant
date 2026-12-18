@@ -1,4 +1,5 @@
 """ADK tool wrapper around SandboxOrchestrator."""
+import asyncio
 import logging
 import re
 from dataclasses import asdict
@@ -9,8 +10,12 @@ from .orchestrator import (
     UserConcurrencyCap,
     GlobalConcurrencyCap,
 )
+from .trace_store import ExecutionRecord, TraceStore
 
 log = logging.getLogger(__name__)
+
+# The user is waiting on this turn, so a hung Mongo may delay it only this long.
+PERSIST_TIMEOUT_SECONDS = 5.0
 
 # Compiled regex, case-insensitive, matching Star Citizen data hosts that
 # should be accessed via sc_* tools (or google_search) instead of the
@@ -35,7 +40,16 @@ class RunInSandboxTool:
     """Stateful per-turn tool. One instance per agent turn so call_budget
     is scoped to a single user message."""
 
-    def __init__(self, *, orch: SandboxOrchestrator, user_id: str, call_budget: int) -> None:
+    def __init__(
+        self, *, orch: SandboxOrchestrator, user_id: str, call_budget: int,
+        trace_store: TraceStore | None = None, user_tag: str = "", channel_id: str = "",
+        guild_id: str = "", interaction_id: str = "",
+    ) -> None:
+        self._trace_store = trace_store
+        self._user_tag = user_tag
+        self._channel_id = channel_id
+        self._guild_id = guild_id
+        self._interaction_id = interaction_id
         self._orch = orch
         self._user_id = user_id
         self._budget = call_budget
@@ -70,6 +84,7 @@ class RunInSandboxTool:
 
         if self._used >= self._budget:
             raise ToolBudgetExceeded()
+        turn_index = self._used
         self._used += 1
         try:
             result = await self._orch.run(
@@ -85,4 +100,31 @@ class RunInSandboxTool:
             return {"exit_code": -2, "error": "global_concurrency_cap", "execution_id": None}
         self.execution_ids.append(result.execution_id)
         self.results.append(result)
+        await self._persist(result, turn_index=turn_index, language=language, code=code, stdin=stdin, env=env)
         return asdict(result)
+
+    async def _persist(self, result, *, turn_index, language, code, stdin, env) -> None:
+        """Save the run for reaction reveal and the bot's run records. Never
+        fails the turn: the result is already in hand."""
+        if self._trace_store is None:
+            return
+        try:
+            rec = ExecutionRecord(
+                **asdict(result),
+                parent_interaction_id=self._interaction_id,
+                user_id=self._user_id,
+                user_tag=self._user_tag,
+                channel_id=self._channel_id,
+                guild_id=self._guild_id,
+                agent_turn_index=turn_index,
+                agent_rationale=None,
+                language=language,
+                code=code,
+                stdin=stdin,
+                env_keys=sorted(env or {}),
+                runtime_events=[],
+                resource_usage={},
+            )
+            await asyncio.wait_for(self._trace_store.record(rec), timeout=PERSIST_TIMEOUT_SECONDS)
+        except Exception:  # noqa: BLE001
+            log.error("failed to persist sandbox execution %s", result.execution_id, exc_info=True)

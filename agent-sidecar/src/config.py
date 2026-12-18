@@ -64,6 +64,10 @@ class Config:
 
     # Star Citizen knowledge MCP (sc-knowledge). Disabled by default so a
     # sidecar deployed before sc-knowledge exists behaves exactly as before.
+    # Database for sandbox_executions. NOT the MONGO_URI path (`discord-bot`):
+    # the bot reads client.db('discord') (services/MongoService.js).
+    mongo_db_name: str = "discord"
+
     sc_knowledge_enabled: bool = False
     sc_knowledge_url: str = "http://sc-knowledge.discord-article-bot.svc.cluster.local:8080/mcp"
 
@@ -237,6 +241,7 @@ def load() -> Config:
         agent_search_model_anthropic=os.environ.get("AGENT_SEARCH_MODEL_ANTHROPIC") or "claude-haiku-5-5",
         agent_search_model_openai=os.environ.get("AGENT_SEARCH_MODEL_OPENAI") or "gpt-6-luna",
         mongo_uri=_resolve_mongo_uri(),
+        mongo_db_name=os.environ.get("MONGO_DB_NAME") or "discord",
         sandbox_inline_output_chars=int(os.environ.get("SANDBOX_INLINE_OUTPUT_CHARS", "750")),
         sandbox_wall_clock_seconds=int(os.environ.get("SANDBOX_WALL_CLOCK_SECONDS", "300")),
         sandbox_per_user_concurrency=int(os.environ.get("SANDBOX_PER_USER_CONCURRENCY", "2")),

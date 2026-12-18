@@ -1365,6 +1365,20 @@ class MongoService {
     }
 
     /**
+     * Outcomes of sandbox runs, for the model's "Sandbox run records" block.
+     * Code and stdin are left out: the block reports results, 🔍 serves code.
+     * Throws on a read error so the caller can tell "unknown" from "none".
+     * @param {string[]} executionIds
+     * @returns {Promise<Array>}
+     */
+    async getSandboxExecutions(executionIds) {
+        if (!this.db || !executionIds || executionIds.length === 0) return [];
+        return this.db.collection('sandbox_executions')
+            .find({ execution_id: { $in: executionIds } }, { projection: { _id: 0, code: 0, stdin: 0 } })
+            .toArray();
+    }
+
+    /**
      * Get channel messages since a given time
      * @param {string|string[]} channelIds - Single channel ID or array of channel IDs
      * @param {Date} since - Start of time range

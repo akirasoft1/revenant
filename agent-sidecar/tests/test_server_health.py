@@ -229,6 +229,7 @@ async def test_chat_returns_message_text_and_summary():
         assert resp.fallback_occurred is False
         fake_agent.process_chat.assert_awaited_once_with(
             user_id="u", user_message="hi", system_prompt="", memory_context="", history=[],
+            user_tag="", channel_id="", guild_id="", interaction_id="",
         )
     finally:
         await server.stop(grace=0)
