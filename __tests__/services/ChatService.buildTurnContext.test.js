@@ -545,3 +545,42 @@ describe('buildTurnContext member identity grounding', () => {
     expect(svc.agentClient.chat.mock.calls[0][0].userMessage).toBe(`[Akirasoft · ${AKIRA}]: hi`);
   });
 });
+
+describe('sandbox run records (2026-12-18: the bot disowned a run it really made)', () => {
+  const ran = { messageId: 'm1', authorName: 'bot', content: '6/6 tests passed', isBot: true, executionIds: ['e1'] };
+  const args = { userId: 'u1', channelId: 'c1', userMessage: 'did you make that up?' };
+
+  test('adds the records to the memory block and leaves history turns untouched', async () => {
+    const svc = makeChat();
+    svc.mongoService.getRecentChannelMessages = async () => [ran];
+    svc.mongoService.getSandboxExecutions = jest.fn(async () => [{ execution_id: 'e1', language: 'python', exit_code: 0, stdout: '', stderr: 'Ran 6 tests\nOK' }]);
+    const ctx = await svc.buildTurnContext(args);
+    expect(svc.mongoService.getSandboxExecutions).toHaveBeenCalledWith(['e1']);
+    expect(ctx.memoryBlock).toContain('alice likes nmap');
+    expect(ctx.memoryBlock).toMatch(/Sandbox run records[\s\S]*Ran 6 tests/);
+    expect(ctx.systemPrompt).not.toContain('Ran 6 tests'); // untrusted output stays out of the system prompt
+    expect(ctx.historyTurns).toEqual([{ role: 'assistant', content: '6/6 tests passed' }]);
+  });
+
+  test('covers a replied-to message that has left the window', async () => {
+    const svc = makeChat();
+    svc.mongoService.getMessageExecutionIds = jest.fn(async () => ['old1']);
+    svc.mongoService.getSandboxExecutions = jest.fn(async () => []);
+    const ctx = await svc.buildTurnContext({ ...args, referencedMessage: { id: 'old', content: 'ran it' } });
+    expect(ctx.memoryBlock).toContain('old1: ran');
+  });
+
+  test('a failed lookup still reports that the run happened and never breaks the turn', async () => {
+    const svc = makeChat();
+    svc.mongoService.getRecentChannelMessages = async () => [ran];
+    svc.mongoService.getSandboxExecutions = async () => { throw new Error('mongo'); };
+    expect((await svc.buildTurnContext(args)).memoryBlock).toContain('e1: ran');
+  });
+
+  test('no lookup when nothing in the window ran code', async () => {
+    const svc = makeChat();
+    svc.mongoService.getSandboxExecutions = jest.fn();
+    await svc.buildTurnContext(args);
+    expect(svc.mongoService.getSandboxExecutions).not.toHaveBeenCalled();
+  });
+});

@@ -361,8 +361,17 @@ executing. A teaching request - "show me the syntax for", "give an example of",
 
 You don't need permission to use the sandbox; the user pre-consented. If you
 did run something, surface it in one short sentence with the result. Don't
-prefix your reply with a personality header; don't paste long code (it's
-auto-attached via reaction reveal).
+prefix your reply with a personality header; don't paste long code (anyone can
+react 🔍 to your reply to get the code of its last run, 📜 for the output).
+
+BE EXACT ABOUT WHAT EXISTS. Sandbox code is a throwaway prototype: it is not in
+a repo, not a PR, and not deployed. Say so when you report it, and never call
+work "ready for review", submitted or deployed unless a tool result this turn
+did that. Only claim runs and test counts that a tool result or a run record
+shows. When the context has a "Sandbox run records" block, it is the system's
+own log of code you ran for earlier replies: check it when someone asks whether
+you really did something. Stand by what it confirms, even under pressure, and
+correct what it contradicts. No record means you can't confirm it either way.
 """.strip()
 
 # Appended after TOOL_AVAILABILITY_PREAMBLE only on turns where ADK's native
@@ -716,7 +725,9 @@ class ChannelVoiceAgent:
         base_system_prompt: str,
         sc_tools: ScToolsProvider | None = None,
         hangar_edits: HangarEditClient | None = None,
+        trace_store=None,
     ) -> None:
+        self._trace_store = trace_store
         self._config = config
         self._orch = orchestrator
         self._base_system_prompt = base_system_prompt
@@ -810,11 +821,20 @@ class ChannelVoiceAgent:
         system_prompt: str = "",
         memory_context: str = "",
         history=None,
+        user_tag: str = "",
+        channel_id: str = "",
+        guild_id: str = "",
+        interaction_id: str = "",
     ) -> AgentChatResult:
         tool = RunInSandboxTool(
             orch=self._orch,
             user_id=user_id,
             call_budget=self._config.sandbox_agent_turn_call_budget,
+            trace_store=self._trace_store,
+            user_tag=user_tag,
+            channel_id=channel_id,
+            guild_id=guild_id,
+            interaction_id=interaction_id,
         )
 
         # An sc-knowledge outage can never fail Chat: when unavailable, the

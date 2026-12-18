@@ -236,6 +236,10 @@ class AgentServicer(agent_pb2_grpc.AgentServicer):
                             history=[
                                 {"role": t.role, "content": t.content} for t in request.history
                             ],
+                            user_tag=request.user_tag,
+                            channel_id=request.channel_id,
+                            guild_id=request.guild_id,
+                            interaction_id=request.interaction_id,
                         ),
                         timeout=self._chat_timeout,
                     )
@@ -380,12 +384,19 @@ def serve() -> None:
     from .orchestrator import SandboxOrchestrator
     from .retention import demote_old_traces
     from .sc_tools import ScToolsProvider, health_url_for
+    from .trace_store import TraceStore
 
     kube_config.load_incluster_config()
     k8s_batch = kube_client.BatchV1Api()
     k8s_core = kube_client.CoreV1Api()
     mongo = MongoClient(config.mongo_uri)
-    db = mongo.get_default_database()
+    db = mongo[config.mongo_db_name]
+    trace_store = TraceStore(db)
+    try:
+        trace_store.ensure_indexes()
+    except Exception:  # noqa: BLE001
+        # Chat must still start when Mongo is down; inserts don't need indexes.
+        log.exception("could not create sandbox_executions indexes")
 
     gate = ConcurrencyGate(
         per_user=config.sandbox_per_user_concurrency,
@@ -422,7 +433,7 @@ def serve() -> None:
 
     agent = ChannelVoiceAgent(
         config=config, orchestrator=orch, base_system_prompt=_load_base_prompt(),
-        sc_tools=sc_tools, hangar_edits=hangar_edits,
+        sc_tools=sc_tools, hangar_edits=hangar_edits, trace_store=trace_store,
     )
     log.info(
         "agent LLM resolved: AGENT_MODEL=%s genai_backend=%s project=%s location=%s",
