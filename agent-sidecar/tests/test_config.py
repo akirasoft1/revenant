@@ -1,4 +1,5 @@
 """Tests for config-loading behavior, especially MONGO_URI substitution."""
+import logging
 import os
 from unittest import mock
 
@@ -166,3 +167,62 @@ def test_hangar_url_without_slash_logs_no_warning(_no_hangar_env, monkeypatch, c
     with caplog.at_level(logging.WARNING):
         config_mod.load()
     assert not any("trailing" in r.getMessage() for r in caplog.records)
+
+
+# --- GitHub issue filing (software factory stage 1) --------------------------
+
+_GITHUB_VARS = ("GITHUB_ISSUES_ENABLED", "GITHUB_REPO", "GITHUB_APP_ID", "GITHUB_APP_INSTALLATION_ID",
+                "GITHUB_APP_PRIVATE_KEY_PATH", "GITHUB_ISSUES_PER_USER_PER_DAY",
+                "GITHUB_ISSUES_PER_DAY", "GITHUB_ISSUES_PER_TURN")
+
+
+@pytest.fixture
+def _no_github_env(monkeypatch):
+    monkeypatch.setenv("MONGO_URI", "mongodb://x")
+    for var in _GITHUB_VARS:
+        monkeypatch.delenv(var, raising=False)
+
+
+def test_github_defaults(_no_github_env):
+    cfg = config_mod.load()
+    assert cfg.github_issues_enabled is False
+    assert cfg.github_repo == "akirasoft1/revenant"
+    assert cfg.github_app_id is None and cfg.github_app_installation_id is None
+    assert cfg.github_app_private_key_path == "/var/secrets/github-app/private-key.pem"
+
+
+@pytest.mark.parametrize("var,field,default", [
+    ("GITHUB_ISSUES_PER_USER_PER_DAY", "github_issues_per_user_per_day", 3),
+    ("GITHUB_ISSUES_PER_DAY", "github_issues_per_day", 10),
+    ("GITHUB_ISSUES_PER_TURN", "github_issues_per_turn", 1),
+])
+@pytest.mark.parametrize("raw,expected,warns", [
+    (None, None, False), ("7", 7, False), ("0", 0, False),
+    ("-1", None, True), ("x", None, True), ("", None, False),
+])
+def test_github_limits(_no_github_env, monkeypatch, caplog, var, field, default, raw, expected, warns):
+    if raw is not None:
+        monkeypatch.setenv(var, raw)
+    with caplog.at_level(logging.WARNING):
+        cfg = config_mod.load()
+    assert getattr(cfg, field) == (default if expected is None else expected)
+    assert any(var in r.getMessage() and r.levelno == logging.WARNING for r in caplog.records) is warns
+
+
+def test_github_issues_enabled_with_complete_settings(_no_github_env, monkeypatch):
+    monkeypatch.setenv("GITHUB_ISSUES_ENABLED", "true")
+    monkeypatch.setenv("GITHUB_APP_ID", "1")
+    monkeypatch.setenv("GITHUB_APP_INSTALLATION_ID", "2")
+    assert config_mod.load().github_issues_enabled is True
+
+
+@pytest.mark.parametrize("missing", ["GITHUB_APP_ID", "GITHUB_APP_INSTALLATION_ID"])
+def test_github_issues_need_complete_app_settings(_no_github_env, monkeypatch, caplog, missing):
+    monkeypatch.setenv("GITHUB_ISSUES_ENABLED", "true")
+    monkeypatch.setenv("GITHUB_APP_ID", "1")
+    monkeypatch.setenv("GITHUB_APP_INSTALLATION_ID", "2")
+    monkeypatch.delenv(missing)
+    with caplog.at_level(logging.ERROR):
+        cfg = config_mod.load()
+    assert cfg.github_issues_enabled is False
+    assert any(missing in r.getMessage() and r.levelno == logging.ERROR for r in caplog.records)

@@ -99,6 +99,18 @@ class Config:
     hangar_sa_key_path: str = "/var/secrets/hangar/key.json"
     hangar_edits_enabled: bool = False
 
+    # GitHub issue filing (software factory stage 1). Off unless the App
+    # settings are complete; the repo is fixed here, never a tool argument.
+    # A limit of 0 blocks filing outright.
+    github_issues_enabled: bool = False
+    github_repo: str = "akirasoft1/revenant"
+    github_app_id: str | None = None
+    github_app_installation_id: str | None = None
+    github_app_private_key_path: str = "/var/secrets/github-app/private-key.pem"
+    github_issues_per_user_per_day: int = 3
+    github_issues_per_day: int = 10
+    github_issues_per_turn: int = 1
+
     # Per-request bound on one Gemini model call (2026-10-23 incident: a single
     # request on Vertex `global` hung ~534s, ate the whole 540s turn budget and
     # forced the OpenAI fallback). Sent as the request's http_options.timeout
@@ -165,6 +177,45 @@ def _float_env(name: str, default: float) -> float:
         return default
 
 
+def _limit_env(name: str, default: int) -> int:
+    """Non-negative int; unset or empty -> default; negative or non-numeric -> warn, default."""
+    raw = (os.environ.get(name) or "").strip()
+    if not raw:
+        return default
+    try:
+        value = int(raw)
+        if value < 0:
+            raise ValueError
+    except ValueError:
+        logging.getLogger(__name__).warning("%s=%r is not a non-negative integer; using %s", name, raw, default)
+        return default
+    return value
+
+
+def _github_settings() -> dict:
+    app_id = (os.environ.get("GITHUB_APP_ID") or "").strip() or None
+    installation_id = (os.environ.get("GITHUB_APP_INSTALLATION_ID") or "").strip() or None
+    enabled = os.environ.get("GITHUB_ISSUES_ENABLED", "false").strip().lower() in ("true", "1", "yes")
+    if enabled and not (app_id and installation_id):
+        missing = [n for n, v in (("GITHUB_APP_ID", app_id),
+                                  ("GITHUB_APP_INSTALLATION_ID", installation_id)) if not v]
+        logging.getLogger(__name__).error(
+            "GITHUB_ISSUES_ENABLED is true but %s is not set; GitHub issue filing is disabled",
+            " and ".join(missing))
+        enabled = False
+    return {
+        "github_issues_enabled": enabled,
+        "github_repo": (os.environ.get("GITHUB_REPO") or "").strip() or "akirasoft1/revenant",
+        "github_app_id": app_id,
+        "github_app_installation_id": installation_id,
+        "github_app_private_key_path": (os.environ.get("GITHUB_APP_PRIVATE_KEY_PATH") or "").strip()
+        or "/var/secrets/github-app/private-key.pem",
+        "github_issues_per_user_per_day": _limit_env("GITHUB_ISSUES_PER_USER_PER_DAY", 3),
+        "github_issues_per_day": _limit_env("GITHUB_ISSUES_PER_DAY", 10),
+        "github_issues_per_turn": _limit_env("GITHUB_ISSUES_PER_TURN", 1),
+    }
+
+
 def _request_timeout_settings() -> dict:
     log = logging.getLogger(__name__)
     # Unset -> 300s. Set but empty, zero, negative or non-numeric -> disabled
@@ -227,6 +278,7 @@ def _thinking_level() -> str | None:
 def load() -> Config:
     return Config(
         **_hangar_settings(),
+        **_github_settings(),
         **_request_timeout_settings(),
         **_retry_settings(),
         grpc_listen_addr=os.environ.get("GRPC_LISTEN_ADDR", "0.0.0.0:50051"),
