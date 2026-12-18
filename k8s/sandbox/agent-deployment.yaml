@@ -66,6 +66,11 @@ spec:
                 name: sandbox-config
             - secretRef:
                 name: discord-article-bot-secrets
+          volumeMounts:
+            # GitHub App private key for issue filing (docs/agents/software-factory.md).
+            - name: github-app
+              mountPath: /var/secrets/github-app
+              readOnly: true
           resources:
             requests:
               cpu: "200m"
@@ -82,3 +87,8 @@ spec:
               port: 50051
             initialDelaySeconds: 30
             periodSeconds: 30
+      volumes:
+        - name: github-app
+          secret:
+            secretName: github-app-issues
+            optional: true

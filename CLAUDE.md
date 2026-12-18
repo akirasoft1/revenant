@@ -6,5 +6,6 @@ The project instructions are tool-neutral and live in `AGENTS.md` and `docs/agen
 @docs/agents/sandbox.md
 @docs/agents/star-citizen.md
 @docs/agents/member-hangar.md
+@docs/agents/software-factory.md
 @docs/agents/voice-overview.md
 @docs/agents/member-identity.md

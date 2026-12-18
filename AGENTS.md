@@ -164,6 +164,7 @@ This file stays under the 24 KB per-file limit that Antigravity enforces, so the
 | Agent path, `buildTurnContext`, sandbox (Kata), degradation notices | `docs/agents/sandbox.md` | `agent-sidecar/AGENTS.md` |
 | Star Citizen knowledge (sc-knowledge MCP, sandbox avoidance, dispute rule) | `docs/agents/star-citizen.md` | `sc-knowledge/AGENTS.md` |
 | Member hangar callers (`/hangar`, sc-knowledge tools, chat edits; the service lives in private repo `akirasoft1/sc-hangar`) | `docs/agents/member-hangar.md`, `docs/hangar.md` | — |
+| Software factory (bot files GitHub issues, owner DMs, GitHub App setup) | `docs/agents/software-factory.md` | — |
 | Voice (bot side + Live sidecar) | `docs/agents/voice-overview.md`, `docs/voice.md` | `voice-sidecar/AGENTS.md`, `services/voice/AGENTS.md` |
 | Member identity registry, `/whois`, speaker labels and roster | `docs/agents/member-identity.md` | — |
 
@@ -174,6 +175,7 @@ This file stays under the 24 KB per-file limit that Antigravity enforces, so the
 - **Voice sidecar is `RollingUpdate`**, and its Live model `gemini-3.8-live` serves only in `us-central1` (the agent sidecar stays on `global`). Do NOT `kubectl apply -f k8s/voice/` (placeholder tag); deploy from `k8s/overlays/deployed/`. Restart the voice sidecar after adding or changing an `sc_*` tool.
 - **sc-knowledge:** deploy only from the deployed overlay; an in-cluster `421 Invalid Host header` is the server's `SC_ALLOWED_HOSTS` list, not the NetworkPolicy.
 - **The hangar service is not in this repo** (private repo `akirasoft1/sc-hangar`, Cloud Run in GCP project `aklabs-sc-hangar`). Callers use `https://hangar.aklabs.io` as both URL and token audience, authenticated by Workload Identity Federation. Contract changes must be made in both repos. The acting member of a chat edit comes from trusted plumbing, never a tool argument. Running `scripts/registerCommands.js` without `HANGAR_API_URL` silently drops `/hangar`.
+- **Software factory: the GitHub App key is never in the repo or an image,** only in Secret `github-app-issues` (agent and bot pods). `GITHUB_FACTORY_LOGINS` needs the `<app-slug>[bot]` form or the watcher ignores every App post. Turn the watcher on and see a DM arrive before enabling `GITHUB_ISSUES_ENABLED`. Details: `docs/agents/software-factory.md`.
 - **Images are pinned to a git short SHA or a version, never `:latest`.**
 
 ## AI Models (updated 2026-09-26)

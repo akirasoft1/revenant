@@ -13,6 +13,7 @@ Where to go deeper (each file is the source of truth for its area; this page onl
 | Deploy commands, runbook | [kubernetes.md](../kubernetes.md), [k8s/sandbox/README.md](../k8s/sandbox/README.md), [k8s/voice/README.md](../k8s/voice/README.md) |
 | Voice, bot side | [docs/voice.md](voice.md) |
 | Voice, sidecar side | [voice-sidecar/AGENTS.md](../voice-sidecar/AGENTS.md) |
+| Software factory (issues, DMs) | [docs/agents/software-factory.md](agents/software-factory.md) |
 | Agent sidecar internals | [agent-sidecar/AGENTS.md](../agent-sidecar/AGENTS.md) |
 | Star Citizen knowledge server | [sc-knowledge/AGENTS.md](../sc-knowledge/AGENTS.md) |
 | Member hangar (callers; the service lives in private repo `akirasoft1/sc-hangar`) | [docs/agents/member-hangar.md](agents/member-hangar.md), [docs/hangar.md](hangar.md) |
@@ -283,7 +284,7 @@ sequenceDiagram
 - **Replies name their target.** A reply to a bot message prefixes the current turn with `[Replying to your earlier message: "…"]` so the model can't attach the reply to a newer, unrelated question.
 - **Slow turns are announced too.** A grounded web search can hold one Gemini call for minutes. `/chat` edits its deferred placeholder to a "still working, no need to resend" status after ~30s (updated with elapsed time); mention/reply turns keep the typing indicator alive and add a ⏳ reaction to the user's message after ~30s, removed when the answer posts (`utils/chatProgress.js`).
 - **Degradation is announced, never silent:** an agent RPC failure (OpenAI substitute named), a sidecar turn that ran on the generic `base.txt` (`fallback_occurred`), and a `buildTurnContext` failure each surface a notice.
-- **Agent sidecar tools.** `run_in_sandbox` (gated as a last resort by `TOOL_AVAILABILITY_PREAMBLE`), ADK's plain `google_search`, the sc-knowledge MCP toolset (attached per turn only while a probe says it is healthy), and the three hangar edit tools. Health is a consecutive-failure breaker over real `Chat` outcomes — details in [agent-sidecar/AGENTS.md](../agent-sidecar/AGENTS.md).
+- **Agent sidecar tools.** `run_in_sandbox` (gated as a last resort by `TOOL_AVAILABILITY_PREAMBLE`), ADK's plain `google_search`, the sc-knowledge MCP toolset (attached per turn only while a probe says it is healthy), the three hangar edit tools, and (when `GITHUB_ISSUES_ENABLED`) `github_find_issues` / `github_create_issue`, which post to one fixed public repo through a GitHub App (`docs/agents/software-factory.md`). The bot's `GitHubWatchService` polls that repo and DMs the owner about factory accounts' posts. Health is a consecutive-failure breaker over real `Chat` outcomes — details in [agent-sidecar/AGENTS.md](../agent-sidecar/AGENTS.md).
 - **Sandbox.** Each `run_in_sandbox` call spawns a Kubernetes Job whose pod is a QEMU/KVM guest (`runtimeClassName: kata-qemu-runtime-rs`), 2 vCPU / 2 GiB / 300 s, public-internet-only egress. Calls whose code targets Star Citizen data hosts are refused before a pod is spawned (`exit_code -4`, `use_sc_tools`).
 
 ---
@@ -481,7 +482,7 @@ flowchart TB
             end
 
             CM[ConfigMaps<br/>discord-article-bot-config,<br/>sandbox-config, discord-article-bot-prompt,<br/>sc-org-guides, hangar-wif-credentials]
-            Sec[Secrets<br/>discord-article-bot-secrets,<br/>google-cloud-service-account,<br/>agent-genai-sa, voice-genai-sa,<br/>sc-knowledge-secrets]
+            Sec[Secrets<br/>discord-article-bot-secrets,<br/>google-cloud-service-account,<br/>agent-genai-sa, voice-genai-sa,<br/>sc-knowledge-secrets,<br/>github-app-issues]
             NP[NetworkPolicies<br/>discord-article-bot, agent-egress,<br/>voice-egress, sc-knowledge,<br/>sandbox-egress]
         end
     end
@@ -548,6 +549,8 @@ flowchart TB
 | `VOICE_ENABLED=false` | `/voice` is not wired and the voice classes and native models are never loaded. The voice sidecar isn't needed. |
 | `SC_KNOWLEDGE_ENABLED=false` (per sidecar) | That sidecar answers without `sc_*` tools (and the agent sidecar without hangar edits); each sidecar's flag is independent. |
 | `HANGAR_API_URL` unset | `/hangar` is not registered and sidecar hangar edits are not attached. Re-running `registerCommands.js` without it drops `/hangar`. |
+| `GITHUB_ISSUES_ENABLED=false` (agent) | No issue tools or prompt text; members can't have the bot file issues. |
+| `GITHUB_WATCH_ENABLED=false` (bot) | No GitHub poller and no owner DMs. |
 | `HANGAR_EDITS_ENABLED=false` (per sidecar) | Members can read hangars by voice/chat but not edit them. |
 | `VOICE_CONTROL_COMMANDS_ENABLED` / `VOICE_CONTROL_TOOLS_ENABLED=false` | Spoken "that's all" / "go quiet" are ignored (bot-side phrase backstop / sidecar tools respectively). |
 | `MEM0_ENABLED=false` | No long-term personal memory; the bot still chats. |

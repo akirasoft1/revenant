@@ -96,6 +96,11 @@ For the system-level overview (software architecture, text chat and voice flows,
 - **Channel Voice Personality**: Spoken replies reuse the same learned communication-style prompt as text chat
 - **Transcripts**: Every voice exchange is stored like a regular message, so it shows up in `/tldr` and memory recall
 
+### Software factory: GitHub issues
+
+- Ask the bot in chat to file an issue and it creates a descriptive one in this repo (labelled `bot-filed`) and replies with the link. It checks for likely duplicates first and is rate limited (defaults 3 per person and 10 in total per day, 1 per turn)
+- The owner gets a Discord DM for every issue, PR or comment a factory GitHub account posts. Both halves are off by default; see `docs/agents/software-factory.md`
+
 ### Member Hangar (Star Citizen)
 
 - Each member's ships and their component loadouts, stored in `hangar-service` (Cloud Run + Firestore) and managed with `/hangar` or the web editor
@@ -400,6 +405,21 @@ Backs channel-voice text chat and voice sessions with live Star Citizen data (it
 | `SC_KNOWLEDGE_ENABLED` | `false` | Enable Star Citizen knowledge tools (set on the agent sidecar and/or the voice sidecar) |
 | `SC_KNOWLEDGE_URL` | `http://sc-knowledge.discord-article-bot.svc.cluster.local:8080/mcp` | Address of the sc-knowledge MCP service |
 | `UEXCORP_BEARER` | `` | Optional UEX Corp API bearer token (raises UEX rate limits); stored in Secret `sc-knowledge-secrets` |
+
+### Software Factory (GitHub) Configuration
+
+Set in ConfigMap `sandbox-config`; the agent sidecar reads the issue settings, the bot reads the watcher settings. Setup steps and rollout order: `docs/agents/software-factory.md`.
+
+| Variable | Default | Description |
+|----------|---------|-------------|
+| `GITHUB_ISSUES_ENABLED` | `false` | Agent sidecar: attach the two issue tools |
+| `GITHUB_WATCH_ENABLED` | `false` | Bot: poll GitHub and DM the owner about factory accounts' posts |
+| `GITHUB_REPO` | `akirasoft1/revenant` | The one repo, never a tool argument |
+| `GITHUB_APP_ID`, `GITHUB_APP_INSTALLATION_ID` | `` | The GitHub App's IDs |
+| `GITHUB_APP_PRIVATE_KEY_PATH` | `/var/secrets/github-app/private-key.pem` | Key file, from Secret `github-app-issues` |
+| `GITHUB_ISSUES_PER_USER_PER_DAY` / `GITHUB_ISSUES_PER_DAY` / `GITHUB_ISSUES_PER_TURN` | `3` / `10` / `1` | Filing limits (`0` blocks; invalid values fall back to the default) |
+| `GITHUB_FACTORY_LOGINS` | `` | Logins whose posts are announced; Apps need the `<app-slug>[bot]` form |
+| `GITHUB_NOTIFY_USER_ID` | first `BOT_ADMIN_USER_IDS` | Discord user who gets the DMs |
 
 ### Member Hangar Configuration
 

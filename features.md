@@ -232,7 +232,8 @@ Parallel music generation surface via ElevenLabs' `POST /v1/music` (Compose Musi
 - **Reading Time Estimator**: Calculates estimated reading time
 - **Source Credibility**: Star ratings for known sources
 
-#### GitHub Factory Watcher
+#### GitHub Issues and Factory Watcher (software factory stage 1)
+- **Issue filing**: with `GITHUB_ISSUES_ENABLED=true` the text agent can search the repo's issues and file one when a member asks (`bug` or `enhancement`, labelled `bot-filed`). The reply carries the real link or says it failed. Enforced in code: title duplicate check against the 100 newest issues, no 15-digit runs, `@` mentions neutralised, refused after the org guides were read, limits `GITHUB_ISSUES_PER_USER_PER_DAY` (3), `GITHUB_ISSUES_PER_DAY` (10), `GITHUB_ISSUES_PER_TURN` (1), unknown outcomes never retried. Setup and rollout: `docs/agents/software-factory.md`.
 - **Owner DMs**: with `GITHUB_WATCH_ENABLED=true`, polls the repo every 60s and DMs `GITHUB_NOTIFY_USER_ID` (default: first `BOT_ADMIN_USER_IDS`) about each issue, PR, comment, review comment and review by a login in `GITHUB_FACTORY_LOGINS`. GitHub App authors appear as `<app-slug>[bot]`, so list that exact form; the startup log shows the watched logins and warns about any without the suffix. Send first, record the node ID after: a DM may repeat, never get lost.
 
 #### Linkwarden Integration
