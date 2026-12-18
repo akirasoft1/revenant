@@ -1,6 +1,6 @@
 # Software factory, stage 1: the bot files issues and the owner is told
 
-Status: awaiting owner approval. Size: small project.
+Status: approved by the owner 2026-12-18. Size: small project.
 
 ## Why
 Members ask the bot to change itself. On 2026-12-18 a request for `/balance` ended in throwaway sandbox code and "ready for review" with nothing to review. This is the first step of a small agentic software factory, using this hobby project as the test bed.
@@ -40,7 +40,15 @@ Enforced in code, not by prompt:
 - Create searches first. Likely matches are returned as `possible_duplicates` and nothing is posted unless `not_duplicate=True`.
 - Text containing a run of 15 or more digits is refused; `@name` is neutralised so nobody is pinged.
 - Refused in any turn that called `sc_org_guides`.
-- Limits: 3 per person and 10 in total per UTC day, 1 per turn.
+- Limits, each set by an environment variable on the agent (in the `sandbox-config` ConfigMap, read at startup):
+
+  | Variable | Default | Limits |
+  |---|---|---|
+  | `GITHUB_ISSUES_PER_USER_PER_DAY` | 3 | issues one person can have filed per UTC day |
+  | `GITHUB_ISSUES_PER_DAY` | 10 | issues in total per UTC day |
+  | `GITHUB_ISSUES_PER_TURN` | 1 | issues in one chat turn |
+
+  `0` blocks creation. A negative or non-numeric value is logged and the default is used, so a typo can't remove a limit.
 - The requester is bound from `ChatRequest.user_id`, never a tool argument.
 - Each call is bounded to 10s. A timeout returns `maybe_created`, which must not be retried blindly. The body carries a hidden request ID, and the tool looks for it before reporting the outcome.
 
@@ -65,7 +73,7 @@ Issues get labels `bot-filed` plus the kind.
 `github.issues.created` on the `agent.chat` span; logs for each create, refusal and DM.
 
 ## Testing
-- Unit tests for every rule under "Enforced in code", the timeout path, cursor and crash ordering, author filtering and DM retry.
+- Unit tests for every rule under "Enforced in code" (including each limit's override, `0` and invalid values), the timeout path, cursor and crash ordering, author filtering and DM retry.
 - A test that the sandbox job spec carries no GitHub credential.
 - Live: ask in Discord for the `/balance` issue, then check the issue, the reply's link and the DM.
 
@@ -74,7 +82,7 @@ Create and install the GitHub App, and put its private key straight into the Sec
 
 ## Calls made by Claude, for the owner to check
 - Anyone in the channel can ask, with no confirmation step.
-- The daily limits above.
+- The default limits above (the owner asked for them to be configurable).
 - The issue doesn't name the requester; the DM does.
 - When the agent is down and chat falls back to direct OpenAI, issues can't be filed.
 
