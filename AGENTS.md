@@ -8,10 +8,14 @@ When implementing new features or fixes, follow this complete workflow:
 
 ### 1. Create Feature Branch
 ```bash
-git checkout main && git pull origin main
-git checkout -b feat/<feature-name>
+git fetch origin
+git switch --no-track -c feat/<feature-name> origin/main
 # or fix/<issue-name> for bug fixes
+# or, in a separate worktree:
+git worktree add --no-track -b feat/<feature-name> ../revenant-<feature-name> origin/main
 ```
+
+**Every change lands through a PR, docs and one-line fixes included. Never commit on `main` or push to it.** Keep `--no-track`: without it the new branch's upstream is `main`, and an editor's Sync button can push straight there. That is how 14 commits reached `main` without a PR on 2026-12-18. Push with `git push -u origin <branch>`, which sets the right upstream.
 
 ### 2. TDD: Write Tests First (Red Phase)
 - Write failing tests in `__tests__/` that define expected behavior

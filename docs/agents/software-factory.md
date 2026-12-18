@@ -24,7 +24,7 @@ One GitHub App (Issues read/write, Pull requests read, Metadata read; no Content
 - **Duplicate check:** create compares the title with the repo's 100 newest issues (open and closed, PRs skipped) IN CODE and returns `possible_duplicates` instead of posting, unless `not_duplicate=True`. It does not use GitHub search, because search needs every word to match, its index lags new issues, and the title would be parsed as search syntax. Older issues than the newest 100 are not checked.
 - Text with a run of 15 or more digits is refused (`private_data`). `@name` is neutralised so nobody is pinged. An unknown requester is refused.
 - **References to other repos are broken** with a zero-width space (`other/repo#12`, `other/repo@sha`, github.com URLs), because GitHub would put an event on their issues. The rule breaks too much on purpose: `#12` after a space or bracket and URLs of our own repo keep working, but `akirasoft1/revenant#12` does not link, and HTML entities such as `&lt;` show as typed.
-- **Org guides are private (`private_source`):** a turn that called `sc_org_guides` cannot file, and neither can its channel for `GITHUB_ISSUES_GUIDES_COOLDOWN_MINUTES` after the last call, because the guides answer is in the next turn's history. A call counts even if its turn failed. Turns without a channel ID share one cooldown. Limits: it is kept in memory, so a restart clears it, and chat history and long-term memory can carry guide content past it. Only the prompt rule applies there.
+- **Org guides are private (`private_source`):** a turn that called `sc_org_guides` cannot file, and neither can its channel for `GITHUB_ISSUES_GUIDES_COOLDOWN_MINUTES` after the last call, because the guides answer is in the next turn's history. A call counts even if its turn failed. Turns without a channel ID share one cooldown. Limits: guides answers spoken in a voice channel don't start it, so that channel's own text chat isn't covered; it is kept in memory, so a restart clears it, and chat history and long-term memory can carry guide content past it. Only the prompt rule applies there.
 - **Failed attempts:** after 2 in one turn, the rest of the turn is refused (`turn_limit`). A refusal before any post is not a failure.
 - **Limits** (`0` blocks; negative or non-numeric logs a warning and uses the default): see the table. They are counted from Mongo `github_posts` per UTC day under one process-wide lock; `pending`, `created` and `maybe_created` rows count, `failed` rows do not. If Mongo is down, nothing is filed.
 - A write with an unknown outcome (timeout, 5xx) is never retried: the body carries a hidden request marker and the tool looks for it among the newest 30 issues, else returns `maybe_created`. A refused call, and a failed one, costs no limit slot.
@@ -92,7 +92,7 @@ Set in ConfigMap `sandbox-config` (tracked placeholders in `k8s/sandbox/configma
    shred -u /path/outside/repo/private-key.pem
    ```
 7. Turn the watcher on. All files are in `k8s/overlays/deployed/`.
-   1. In `configmap-sandbox.yaml`, set `GITHUB_APP_ID` (step 2).
+   1. In `configmap-sandbox.yaml`, add the `GITHUB_*` keys from the tracked `k8s/sandbox/configmap-sandbox.yaml` (the deployed file doesn't have them yet), then set `GITHUB_APP_ID` (step 2).
    2. Set `GITHUB_APP_INSTALLATION_ID` (step 4).
    3. Set `GITHUB_FACTORY_LOGINS` to `<app-slug>[bot]` (step 2).
    4. Set `GITHUB_NOTIFY_USER_ID` to your Discord user ID.
