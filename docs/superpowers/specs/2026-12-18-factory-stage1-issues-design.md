@@ -38,8 +38,9 @@ A GitHub App installed on `akirasoft1/revenant` only. Permissions: Issues read/w
 
 Enforced in code, not by prompt:
 - Create searches first. Likely matches are returned as `possible_duplicates` and nothing is posted unless `not_duplicate=True`.
-- Text containing a run of 15 or more digits is refused; `@name` is neutralised so nobody is pinged.
-- Refused in any turn that called `sc_org_guides`.
+- Text containing a run of 15 or more digits is refused; `@name` is neutralised so nobody is pinged, and references to other repositories are broken so nothing appears on their issues.
+- Refused in any turn that called `sc_org_guides`, and in the same channel for a cooldown after the last such call, because the guides answer is in the next turn's history.
+- At most 2 failed attempts per turn.
 - Limits, each set by an environment variable on the agent (in the `sandbox-config` ConfigMap, read at startup):
 
   | Variable | Default | Limits |
@@ -47,14 +48,17 @@ Enforced in code, not by prompt:
   | `GITHUB_ISSUES_PER_USER_PER_DAY` | 3 | issues one person can have filed per UTC day |
   | `GITHUB_ISSUES_PER_DAY` | 10 | issues in total per UTC day |
   | `GITHUB_ISSUES_PER_TURN` | 1 | issues in one chat turn |
+  | `GITHUB_ISSUES_GUIDES_COOLDOWN_MINUTES` | 30 | minutes a channel can't file after its chat used the org guides |
 
-  `0` blocks creation. A negative or non-numeric value is logged and the default is used, so a typo can't remove a limit.
+  `0` blocks creation; for the cooldown, `0` turns only the cooldown off. A negative or non-numeric value is logged and the default is used, so a typo can't remove a limit.
 - The requester is bound from `ChatRequest.user_id`, never a tool argument.
 - Each call is bounded to 10s. A timeout returns `maybe_created`, which must not be retried blindly. The body carries a hidden request ID, and the tool looks for it before reporting the outcome.
 
 Every attempt that reaches GitHub is recorded in Mongo `github_posts` (request ID, requester, channel, issue number, URL, outcome). The limits count these rows. If Mongo is down, creation is refused.
 
 Prompt rules: file only when someone asks for an issue, or accepts an offer to file one. Describe the problem, the wanted behaviour, how to tell it works, and open questions. Don't quote chat or name members. Give the returned URL or say it failed.
+
+Fallback rule: whenever direct OpenAI answers a channel-voice chat instead of the agent, its prompt says it can't file or look up issues, run code or change itself, must say so if asked, and can't confirm whether something asked for just before went through.
 
 Issues get labels `bot-filed` plus the kind.
 

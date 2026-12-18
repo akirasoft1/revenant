@@ -413,11 +413,12 @@ Set in ConfigMap `sandbox-config`; the agent sidecar reads the issue settings, t
 | Variable | Default | Description |
 |----------|---------|-------------|
 | `GITHUB_ISSUES_ENABLED` | `false` | Agent sidecar: attach the two issue tools |
-| `GITHUB_WATCH_ENABLED` | `false` | Bot: poll GitHub and DM the owner about factory accounts' posts |
+| `GITHUB_WATCH_ENABLED` | `false` | Bot (`true`, `1` or `yes`): poll GitHub and DM the owner about factory accounts' posts |
 | `GITHUB_REPO` | `akirasoft1/revenant` | The one repo, never a tool argument |
 | `GITHUB_APP_ID`, `GITHUB_APP_INSTALLATION_ID` | `` | The GitHub App's IDs |
 | `GITHUB_APP_PRIVATE_KEY_PATH` | `/var/secrets/github-app/private-key.pem` | Key file, from Secret `github-app-issues` |
 | `GITHUB_ISSUES_PER_USER_PER_DAY` / `GITHUB_ISSUES_PER_DAY` / `GITHUB_ISSUES_PER_TURN` | `3` / `10` / `1` | Filing limits (`0` blocks; invalid values fall back to the default) |
+| `GITHUB_ISSUES_GUIDES_COOLDOWN_MINUTES` | `30` | Minutes a channel can't file after its chat used the private org guides (`0` turns only this off) |
 | `GITHUB_FACTORY_LOGINS` | `` | Logins whose posts are announced; Apps need the `<app-slug>[bot]` form |
 | `GITHUB_NOTIFY_USER_ID` | first `BOT_ADMIN_USER_IDS` | Discord user who gets the DMs |
 

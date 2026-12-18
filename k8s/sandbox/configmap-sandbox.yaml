@@ -64,6 +64,8 @@ data:
   GITHUB_ISSUES_PER_USER_PER_DAY: "3"
   GITHUB_ISSUES_PER_DAY: "10"
   GITHUB_ISSUES_PER_TURN: "1"
+  # Minutes a channel can't file after its chat used the private org guides.
+  GITHUB_ISSUES_GUIDES_COOLDOWN_MINUTES: "30"
   # Bot: the watcher that DMs the owner. Logins use the <app-slug>[bot] form.
   GITHUB_WATCH_ENABLED: "false"
   GITHUB_FACTORY_LOGINS: ""
