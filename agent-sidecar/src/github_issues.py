@@ -42,7 +42,14 @@ _MONGO_TIMEOUT_S = 5.0
 _SEARCH_QUERY_CHARS = 200  # GitHub caps a whole search query at 256
 _DIGIT_RUN = re.compile(r"\d{15,}")  # a Discord ID or similar
 _DISCORD_ID = re.compile(r"[0-9]{1,32}")
-_MENTION = re.compile(r"@(?=\w)")
+# Markdown decodes these to "@", so they can form a mention too.
+_AT_ENTITY = re.compile(r"(?:&#0*64(?![0-9])|&#[xX]0*40(?![0-9a-fA-F])|&commat);?")
+_MENTION = re.compile(r"@(?=[\w&])")  # "@&#115;omeone" decodes to a mention as well
+_WORD = re.compile(r"[^\W_]{3,}")
+_STOPWORDS = frozenset(
+    "add fix bug feature support command issue the and for with when this that from into can should "
+    "not are was has have our out use using make new".split())
+TURN_LIMIT_MESSAGE = "The limit on filing issues in one turn has been reached; this one was not filed."
 _COUNTED = ["pending", "created", "maybe_created"]
 
 
@@ -51,7 +58,7 @@ def _marker(request_id: str) -> str:
 
 
 def _neutralise_mentions(text: str) -> str:
-    return _MENTION.sub("@\u200b", text)
+    return _MENTION.sub("@\u200b", _AT_ENTITY.sub("@", text))
 
 
 def _error(code: str, message: str) -> dict:
@@ -146,6 +153,29 @@ class GitHubIssues:
                         "state": it.get("state"), "url": it.get("html_url")})
         return out[:MAX_RESULTS]
 
+    async def find_duplicates(self, title: str) -> list[dict]:
+        """Existing issues (open or closed) whose titles overlap `title`; best 10. Raises GitHubError.
+
+        Compared in code over the newest 100 issues, not by GitHub search: search needs every word
+        to match, its index lags, and the title would be parsed as search syntax.
+        """
+        items = await self.client.request(
+            "GET", f"/repos/{self.repo}/issues",
+            params={"state": "all", "sort": "created", "direction": "desc", "per_page": 100})
+        if not isinstance(items, list):
+            raise GitHubError("GitHub issue list returned an unexpected body")
+        mine = _title_words(title)
+        scored = []
+        for it in items:
+            if not isinstance(it, dict) or "pull_request" in it:
+                continue
+            score = _title_overlap(mine, _title_words(str(it.get("title") or "")))
+            if score:
+                scored.append((score, {"number": it.get("number"), "title": it.get("title"),
+                                       "state": it.get("state"), "url": it.get("html_url")}))
+        scored.sort(key=lambda t: t[0], reverse=True)
+        return [c for _, c in scored[:MAX_RESULTS]]
+
     async def recover(self, request_id: str) -> dict | None:
         """Find the issue carrying this request's marker among the newest 30, or None."""
         marker = _marker(request_id)
@@ -158,6 +188,21 @@ class GitHubIssues:
                     and _valid_created(it)):
                 return it
         return None
+
+
+def _title_words(title: str) -> frozenset:
+    return frozenset(w for w in _WORD.findall(title.lower()) if w not in _STOPWORDS)
+
+
+def _title_overlap(a: frozenset, b: frozenset) -> tuple[int, float] | None:
+    """A sortable score when the titles look like the same request, else None."""
+    if not a or not b:
+        return None
+    shared = len(a & b)
+    smaller = min(len(a), len(b))
+    if a == b or (smaller == 1 and shared >= 1) or (shared >= 2 and shared * 2 >= smaller):
+        return shared, shared / smaller
+    return None
 
 
 def _valid_created(resp: Any) -> bool:
@@ -235,10 +280,10 @@ class GitHubIssueTools:
         if self._user_id is None:
             return self._refuse("unknown_requester", "I can't tell who is asking, so I can't file an issue.")
         if self.created >= self._svc.per_turn:
-            return self._refuse("turn_limit", "An issue has already been filed in this turn.")
+            return self._refuse("turn_limit", TURN_LIMIT_MESSAGE)
         return None
 
-    async def _create(self, title: str, body: str, kind: str, not_duplicate: bool) -> dict:
+    async def _create(self, title: str, body: str, kind: str, not_duplicate: Any) -> dict:
         svc = self._svc
         title = _neutralise_mentions(" ".join(str(title or "").split()))
         body = _neutralise_mentions(str(body or "").strip())
@@ -247,9 +292,9 @@ class GitHubIssueTools:
         if refusal:
             return refusal
 
-        if not not_duplicate:
+        if not_duplicate is not True:  # a model may pass "false", which is truthy
             try:
-                candidates = await svc.search(title)
+                candidates = await svc.find_duplicates(title)
             except Exception as e:  # noqa: BLE001
                 log.warning("github duplicate search failed: %s: %s", type(e).__name__, e)
                 return _error("unavailable", "I couldn't check for duplicate issues, so I didn't file anything.")
@@ -261,7 +306,7 @@ class GitHubIssueTools:
         # Take the turn slot with no await between check and increment, so
         # parallel calls in one turn cannot both pass.
         if self.created >= svc.per_turn:
-            return self._refuse("turn_limit", "An issue has already been filed in this turn.")
+            return self._refuse("turn_limit", TURN_LIMIT_MESSAGE)
         self.created += 1
         request_id = uuid.uuid4().hex
         try:
@@ -371,7 +416,7 @@ class GitHubIssueTools:
               invalid_request, unknown_requester or unavailable.
             """
             try:
-                return await self._create(title, body, kind, bool(not_duplicate))
+                return await self._create(title, body, kind, not_duplicate)
             except Exception as e:  # noqa: BLE001 -- tools never raise into the turn
                 log.error("github_create_issue unexpected failure: %s: %s", type(e).__name__, e)
                 return _error("unavailable", "I couldn't file the issue.")

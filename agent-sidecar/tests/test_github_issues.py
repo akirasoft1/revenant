@@ -1,6 +1,7 @@
 """GitHub issue tools: every rule holds in code whatever the model passes."""
 import asyncio
 import logging
+import re
 from datetime import datetime, timezone
 
 import mongomock
@@ -108,23 +109,58 @@ async def test_find_failure_is_unavailable(db):
     assert (await find("x"))["error"] == "unavailable"
 
 
-async def test_duplicates_block_unless_not_duplicate(db):
+ISSUES = ("GET", f"/repos/{REPO}/issues")
+
+
+def _existing(number, title, state="open", **extra):
+    return {"number": number, "title": title, "state": state,
+            "html_url": f"https://github.com/{REPO}/issues/{number}", **extra}
+
+
+async def test_duplicates_block_unless_not_duplicate_is_true(db):
     client, _, _, _, create = make(db)
-    item = {"number": 3, "title": "balance", "state": "closed", "html_url": "u",
-            "repository_url": f"https://api.github.com/repos/{REPO}"}
-    client.script[("GET", "/search/issues")] = {"items": [item]}
-    out = await file(create)
+    client.script[ISSUES] = [_existing(3, "Per-member balance tracking", "closed")]
+    out = await file(create, title="Add /balance command")
     assert out["error"] == "possible_duplicates"
-    assert out["candidates"] == [{"number": 3, "title": "balance", "state": "closed", "url": "u"}]
+    assert out["candidates"] == [{"number": 3, "title": "Per-member balance tracking", "state": "closed",
+                                  "url": f"https://github.com/{REPO}/issues/3"}]
     assert client.posts() == [] and rows(db) == []
-    assert "number" in await file(create, not_duplicate=True)
+    lookup = client.calls[0]
+    assert lookup["path"] == f"/repos/{REPO}/issues"
+    assert lookup["params"] == {"state": "all", "sort": "created", "direction": "desc", "per_page": 100}
+    assert "number" in await file(create, title="Add /balance command", not_duplicate=True)
     assert len(client.posts()) == 1
 
 
-async def test_duplicate_search_failure_blocks_post_and_keeps_slot(db):
+@pytest.mark.parametrize("value", ["false", "true", 1, "yes", None])
+async def test_only_literal_true_skips_the_duplicate_check(db, value):
+    client, _, _, _, create = make(db)
+    client.script[ISSUES] = [_existing(3, "Per-member balance tracking")]
+    out = await file(create, title="Add /balance command", not_duplicate=value)
+    assert out["error"] == "possible_duplicates" and client.posts() == []
+
+
+async def test_unrelated_titles_and_pull_requests_are_not_candidates(db):
+    client, _, _, _, create = make(db)
+    client.script[ISSUES] = [_existing(1, "Voice sidecar restarts nightly"),
+                             _existing(2, "Add /balance command", pull_request={})]
+    assert "number" in await file(create, title="Add /balance command")
+
+
+@pytest.mark.parametrize("title", ["balance author:nobody tracking", "balance repo:other/x tracking -label:bug"])
+async def test_search_syntax_in_title_changes_nothing(db, title):
+    client, _, _, _, create = make(db)
+    client.script[ISSUES] = [_existing(3, "Per-member balance tracking")]
+    out = await file(create, title=title)
+    assert out["error"] == "possible_duplicates"
+    assert not [c for c in client.calls if c["path"] == "/search/issues"]
+
+
+async def test_duplicate_lookup_failure_blocks_post_and_keeps_slot(db):
     client, _, tools, _, create = make(db)
-    client.script[("GET", "/search/issues")] = GitHubError("down")
-    assert (await file(create))["error"] == "unavailable"
+    for bad in (GitHubError("down"), {"not": "a list"}):
+        client.script[ISSUES] = bad
+        assert (await file(create))["error"] == "unavailable"
     assert client.posts() == [] and rows(db) == [] and tools.created == 0
 
 
@@ -166,21 +202,58 @@ async def test_turn_limit_after_one_creation_without_github_call(db):
     client, _, _, _, create = make(db)
     await file(create)
     calls = len(client.calls)
-    assert (await file(create, title="Another"))["error"] == "turn_limit"
+    out = await file(create, title="Another")
+    assert out["error"] == "turn_limit" and "already" not in out["message"]
     assert len(client.calls) == calls
 
 
 async def test_turn_limit_zero_refuses_first(db):
     client, _, _, _, create = make(db, per_turn=0)
-    assert (await file(create))["error"] == "turn_limit"
+    out = await file(create)
+    assert out["error"] == "turn_limit" and "already" not in out["message"]
     assert client.calls == []
 
 
 async def test_parallel_calls_in_one_turn_post_once(db):
     client, _, _, _, create = make(db)
+    arrived = 0
+    both = asyncio.Event()
+
+    async def duplicate_lookup(json, params):
+        # Hold each call here until both have passed the early turn check, so
+        # only the re-check after the lookup can stop the second one.
+        nonlocal arrived
+        arrived += 1
+        if arrived == 2:
+            both.set()
+        await both.wait()
+        return []
+
+    client.script[ISSUES] = duplicate_lookup
     a, b = await asyncio.gather(file(create, title="One"), file(create, title="Two"))
-    assert sorted(["error" in a, "error" in b]) == [False, True]
+    errors = [x for x in (a, b) if "error" in x]
+    assert len(errors) == 1 and errors[0]["error"] == "turn_limit"
+    assert "already" not in errors[0]["message"]
     assert len(client.posts()) == 1
+
+
+async def test_parallel_turn_limit_message_after_first_fails(db):
+    client, _, _, _, create = make(db)
+    client.script[("POST", f"/repos/{REPO}/issues")] = GitHubError("x", status=422)
+    both = asyncio.Event()
+    arrived = 0
+
+    async def lookup(json, params):
+        nonlocal arrived
+        arrived += 1
+        if arrived == 2:
+            both.set()
+        await both.wait()
+        return []
+
+    client.script[ISSUES] = lookup
+    a, b = await asyncio.gather(file(create, title="One"), file(create, title="Two"))
+    assert "already been filed" not in a.get("message", "") + b.get("message", "")
 
 
 async def test_definite_failure_frees_turn_and_daily_slot(db):
@@ -201,14 +274,18 @@ async def test_definite_statuses_are_failed_rows(db, status):
     assert rows(db)[0]["outcome"] == "failed"
 
 
-@pytest.mark.parametrize("text", ["ping @someone now", "ask @org/team", "hey @here"])
+@pytest.mark.parametrize("text", [
+    "ping @someone now", "ask @org/team", "hey @here",
+    "x &#64;someone", "x &#064;someone", "x &#x40;someone", "x &#X040;someone", "x &commat;someone",
+    "x &#64someone", "x @&#115;omeone", "x @&#x73;omeone"])
 async def test_mentions_neutralised_in_title_and_body(db, text):
     client, _, _, _, create = make(db)
     await file(create, title=text, body=text)
     sent = client.posts()[0]["json"]
     assert "@\u200b" in sent["title"] and "@\u200b" in sent["body"]
-    assert "@s" not in sent["title"] + sent["body"] and "@o" not in sent["title"] + sent["body"]
-    assert "@h" not in sent["title"] + sent["body"]
+    both = sent["title"] + sent["body"]
+    assert not re.search(r"@(?=[\w&])", both)
+    assert not re.search(r"&#0*64|&#[xX]0*40|&commat", both)
 
 
 async def test_user_limit_on_fourth_and_daily_on_eleventh(db):
@@ -318,6 +395,8 @@ async def test_maybe_applied_recovers_by_exact_marker(db):
     client.script[("POST", f"/repos/{REPO}/issues")] = GitHubError("timeout", maybe_applied=True)
 
     async def listing(json, params):
+        if params["per_page"] == 100:
+            return []
         rid = rows(db)[0]["request_id"]
         return [_issue("<!-- revenant-request: other -->", 41),
                 _issue(f"<!-- revenant-request: {rid}x -->", 42),
@@ -326,16 +405,26 @@ async def test_maybe_applied_recovers_by_exact_marker(db):
     client.script[("GET", f"/repos/{REPO}/issues")] = listing
     out = await file(create)
     assert out["number"] == 43 and out["url"].endswith("/43")
-    lookup = [c for c in client.calls if c["path"] == f"/repos/{REPO}/issues" and c["method"] == "GET"][0]
+    lookup = [c for c in client.calls if c["path"] == f"/repos/{REPO}/issues" and c["method"] == "GET"][-1]
     assert lookup["params"] == {"state": "all", "sort": "created", "direction": "desc", "per_page": 30}
     assert rows(db)[0]["outcome"] == "created" and rows(db)[0]["number"] == 43
+
+
+def _after_dup_check(lookup):
+    async def script(json, params):
+        if params["per_page"] == 100:
+            return []
+        if isinstance(lookup, BaseException):
+            raise lookup
+        return lookup
+    return script
 
 
 @pytest.mark.parametrize("lookup", [[], GitHubError("down")])
 async def test_maybe_applied_unrecovered_is_maybe_created(db, lookup):
     client, _, tools, _, create = make(db)
     client.script[("POST", f"/repos/{REPO}/issues")] = GitHubError("timeout", maybe_applied=True)
-    client.script[("GET", f"/repos/{REPO}/issues")] = lookup
+    client.script[("GET", f"/repos/{REPO}/issues")] = _after_dup_check(lookup)
     out = await file(create)
     assert out["error"] == "maybe_created" and "not" in out["message"].lower()
     assert rows(db)[0]["outcome"] == "maybe_created" and tools.created == 1
