@@ -256,7 +256,9 @@ class GitHubIssueTools:
         self._user_id = uid if _DISCORD_ID.fullmatch(uid) else None
         self._channel_id = str(channel_id or "")
         self._guides_read = guides_read
-        # Creations this turn that are created, maybe created or in flight.
+        # Creations this turn that are created, maybe created or in flight (the per-turn limit).
+        self._slots = 0
+        # Issues this turn confirmed as created.
         self.created = 0
 
     def _refuse(self, code: str, message: str) -> dict:
@@ -279,7 +281,7 @@ class GitHubIssueTools:
                                 "nothing from it can go into a public issue.")
         if self._user_id is None:
             return self._refuse("unknown_requester", "I can't tell who is asking, so I can't file an issue.")
-        if self.created >= self._svc.per_turn:
+        if self._slots >= self._svc.per_turn:
             return self._refuse("turn_limit", TURN_LIMIT_MESSAGE)
         return None
 
@@ -305,22 +307,22 @@ class GitHubIssueTools:
 
         # Take the turn slot with no await between check and increment, so
         # parallel calls in one turn cannot both pass.
-        if self.created >= svc.per_turn:
+        if self._slots >= svc.per_turn:
             return self._refuse("turn_limit", TURN_LIMIT_MESSAGE)
-        self.created += 1
+        self._slots += 1
         request_id = uuid.uuid4().hex
         try:
             refused = await svc.ledger.reserve(
                 request_id=request_id, user_id=self._user_id, channel_id=self._channel_id, title=title,
                 per_user=svc.per_user, per_day=svc.per_day)
         except BaseException as e:
-            self.created -= 1
+            self._slots -= 1
             if isinstance(e, Exception):
                 log.error("github_posts reserve failed, nothing posted: %s: %s", type(e).__name__, e)
                 return _error("unavailable", "I couldn't record the request, so I didn't file anything.")
             raise
         if refused:
-            self.created -= 1
+            self._slots -= 1
             message = ("You've reached the limit of issues one person can file today." if refused == "user_limit"
                        else "The bot has reached its daily limit of filed issues.")
             return self._refuse(refused, message)
@@ -346,7 +348,7 @@ class GitHubIssueTools:
         except GitHubError as e:
             if not e.maybe_applied:
                 log.warning("github create failed: status=%s %s", e.status, e)
-                self.created -= 1
+                self._slots -= 1
                 await self._finish(request_id, "failed", None, None)
                 return _error("unavailable", f"{_failure_reason(e)} Nothing was filed.")
             log.warning("github create outcome unknown: %s", e)
@@ -369,6 +371,7 @@ class GitHubIssueTools:
 
     async def _succeed(self, request_id: str, title: str, resp: dict) -> dict:
         number, url = resp["number"], resp["html_url"]
+        self.created += 1
         await self._finish(request_id, "created", number, url)
         log.info("github issue created: user=%s number=%s url=%s", self._user_id, number, url)
         return {"number": number, "url": url, "title": resp.get("title") or title}

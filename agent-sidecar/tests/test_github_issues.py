@@ -427,7 +427,10 @@ async def test_maybe_applied_unrecovered_is_maybe_created(db, lookup):
     client.script[("GET", f"/repos/{REPO}/issues")] = _after_dup_check(lookup)
     out = await file(create)
     assert out["error"] == "maybe_created" and "not" in out["message"].lower()
-    assert rows(db)[0]["outcome"] == "maybe_created" and tools.created == 1
+    assert rows(db)[0]["outcome"] == "maybe_created"
+    # not confirmed, so not counted as created, but the turn's slot stays taken
+    assert tools.created == 0
+    assert (await file(create, title="Another request entirely"))["error"] == "turn_limit"
 
 
 async def test_response_without_number_or_url_is_recovered_never_invented(db):

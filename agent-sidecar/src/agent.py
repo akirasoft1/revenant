@@ -20,6 +20,7 @@ from google.adk.tools.base_toolset import BaseToolset
 from google.genai import types
 
 from .config import Config
+from .github_issues import GITHUB_ISSUES_PREAMBLE, GitHubIssues, GitHubIssueTools
 from .hangar_edit import HangarEditClient, HangarEditTools
 from .orchestrator import SandboxOrchestrator
 from .sc_tools import ScToolsProvider
@@ -711,6 +712,8 @@ class AgentChatResult:
     # [{"name", "args", "result"}] (result "ok" / "unchanged" / error code).
     hangar_edits: int = 0
     hangar_edit_calls: list[dict] = field(default_factory=list)
+    # GitHub issues this turn confirmed as created (span attr `github.issues.created`).
+    github_issues_created: int = 0
 
 
 class ChannelVoiceAgent:
@@ -725,6 +728,7 @@ class ChannelVoiceAgent:
         base_system_prompt: str,
         sc_tools: ScToolsProvider | None = None,
         hangar_edits: HangarEditClient | None = None,
+        github_issues: GitHubIssues | None = None,
         trace_store=None,
     ) -> None:
         self._trace_store = trace_store
@@ -734,6 +738,8 @@ class ChannelVoiceAgent:
         self._sc_tools = sc_tools or ScToolsProvider.disabled()
         # None = hangar chat edits disabled (HANGAR_EDITS_ENABLED off / no URL).
         self._hangar_edits = hangar_edits
+        # None = GitHub issue tools disabled (GITHUB_ISSUES_ENABLED off / no app).
+        self._github_issues = github_issues
 
     @staticmethod
     def _uses_base_prompt(system_prompt: str) -> bool:
@@ -759,6 +765,7 @@ class ChannelVoiceAgent:
     def _compose_instruction(
         self, *, system_prompt: str, sc_state: str = "off", web_search: bool = False,
         hangar_edits: bool = False, search_tool: str = "google_search",
+        github_issues: bool = False,
     ) -> str:
         """Build the ADK Agent instruction: bot-supplied system_prompt when
         present, else the sidecar's own base prompt (old-bot-client
@@ -778,6 +785,8 @@ class ChannelVoiceAgent:
         elif sc_state == "unavailable":
             instruction = (f"{instruction}\n\n"
                            f"{sc_tools_unavailable_note(web_search=web_search, hangar_edits=hangar_edits)}")
+        if github_issues:
+            instruction = f"{instruction}\n\n{GITHUB_ISSUES_PREAMBLE}"
         if search_tool != "google_search":
             # Non-Gemini agents search with the vendor web_search function tool.
             # Renamed in the sidecar's own text only, never in the bot's prompt.
@@ -883,6 +892,16 @@ class ChannelVoiceAgent:
             if self._hangar_edits is not None and sc_state != "off" else None
         )
 
+        # Filled by the event loop below. ADK yields an event carrying a function
+        # call before it runs the tool, so guides_read sees an sc_org_guides call
+        # made earlier in the turn, even one in the same event as the create call.
+        sc_tool_names: list[str] = []
+        issue_tools = (
+            GitHubIssueTools(self._github_issues, user_id=user_id, channel_id=channel_id,
+                             guides_read=lambda: "sc_org_guides" in sc_tool_names)
+            if self._github_issues is not None else None
+        )
+
         model = _build_model(self._config.agent_model, self._config)
         gemini_search = self._web_search_attached(model)
         # Claude / GPT agents get their own vendor's search as a function tool.
@@ -900,6 +919,8 @@ class ChannelVoiceAgent:
         )
         if edit_tools is not None:
             tools.extend(edit_tools.functions())
+        if issue_tools is not None:
+            tools.extend(issue_tools.functions())
         if vendor_search is not None:
             tools.append(vendor_search.web_search)
         if gemini_search:
@@ -913,6 +934,7 @@ class ChannelVoiceAgent:
             instruction=self._compose_instruction(
                 system_prompt=system_prompt, sc_state=sc_state, web_search=web_search,
                 hangar_edits=edit_tools is not None,
+                github_issues=issue_tools is not None,
                 search_tool="google_search" if gemini_search else "web_search",
             ),
             tools=tools,
@@ -932,7 +954,6 @@ class ChannelVoiceAgent:
         text = f"{ctx}\n\n{user_message}" if ctx else user_message
         new_message = types.Content(role="user", parts=[types.Part(text=text)])
         message_text = ""
-        sc_tool_names: list[str] = []
         sc_tool_calls: list[dict] = []
         web_search_queries = 0
         query_list: list[str] = []
@@ -1029,4 +1050,5 @@ class ChannelVoiceAgent:
             thinking_tokens=tokens["think"],
             hangar_edits=edit_tools.edits if edit_tools is not None else 0,
             hangar_edit_calls=list(edit_tools.calls) if edit_tools is not None else [],
+            github_issues_created=issue_tools.created if issue_tools is not None else 0,
         )

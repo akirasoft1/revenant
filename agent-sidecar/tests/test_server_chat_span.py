@@ -223,3 +223,24 @@ def test_chat_span_records_hangar_edits():
 def test_chat_span_records_zero_hangar_edits():
     s = _run_chat(0)
     assert s.attributes["hangar.edits"] == 0
+
+
+# --- GitHub issue filing observability ----------------------------------------
+
+
+class _FakeAgentWithIssues:
+    def __init__(self, n):
+        self._n = n
+
+    async def process_chat(self, **kw):
+        return AgentChatResult(
+            message_text="ok", execution_ids=[], any_failed=False, github_issues_created=self._n,
+        )
+
+
+def test_chat_span_records_github_issues_created():
+    assert _run_chat_direct(_FakeAgentWithIssues(1)).attributes["github.issues.created"] == 1
+
+
+def test_chat_span_records_zero_github_issues_created():
+    assert _run_chat(0).attributes["github.issues.created"] == 0

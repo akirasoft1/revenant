@@ -297,6 +297,7 @@ class AgentServicer(agent_pb2_grpc.AgentServicer):
                 # Hangar chat edits: successful writes (that changed
                 # something) the turn made to the speaker's own hangar.
                 span.set_attribute("hangar.edits", int(getattr(result, "hangar_edits", 0) or 0))
+                span.set_attribute("github.issues.created", int(getattr(result, "github_issues_created", 0) or 0))
         except asyncio.CancelledError:
             self._breaker.record_failure(
                 "Chat cancelled before it produced a reply — the client's deadline expired "
@@ -431,9 +432,17 @@ def serve() -> None:
     else:
         log.info("hangar_edits=disabled")
 
+    from .github_issues import GitHubIssues
+    github_issues = GitHubIssues.from_config(config, db)  # creates its own indexes
+    if github_issues is not None:
+        log.info("github_issues=enabled repo=%s", config.github_repo)
+    else:
+        log.info("github_issues=disabled")
+
     agent = ChannelVoiceAgent(
         config=config, orchestrator=orch, base_system_prompt=_load_base_prompt(),
-        sc_tools=sc_tools, hangar_edits=hangar_edits, trace_store=trace_store,
+        sc_tools=sc_tools, hangar_edits=hangar_edits, github_issues=github_issues,
+        trace_store=trace_store,
     )
     log.info(
         "agent LLM resolved: AGENT_MODEL=%s genai_backend=%s project=%s location=%s",
