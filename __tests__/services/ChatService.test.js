@@ -1356,6 +1356,64 @@ describe('ChatService', () => {
       }
     });
 
+    describe('no-tools notice on the direct path', () => {
+      const personalityManager = require('../../personalities');
+      const promptSent = (client) => client.responses.create.mock.calls[0][0].instructions;
+      let originalGet;
+
+      beforeEach(() => {
+        originalGet = personalityManager.get.getMockImplementation();
+        personalityManager.get.mockImplementation((id) => ({ id, name: 'P', emoji: 'x', systemPrompt: 'sp' }));
+      });
+      afterEach(() => {
+        personalityManager.get.mockImplementation(originalGet);
+        delete process.env.AGENT_ENABLED;
+      });
+
+      const cases = [
+        ['the agent call fails', () => mockAgentClient.chat.mockRejectedValue(new Error('boom'))],
+        ['the agent returns no text', () => mockAgentClient.chat.mockResolvedValue({ messageText: '' })],
+        ['the agent is unhealthy', () => mockAgentClient.isHealthy.mockReturnValue(false)],
+        ['the agent is switched off', () => { process.env.AGENT_ENABLED = 'false'; }],
+        ['there is no agent client', () => { chatServiceLocal.agentClient = null; }],
+      ];
+
+      it.each(cases)('channel-voice is told it cannot act when %s', async (_name, arrange) => {
+        arrange();
+        await chatServiceLocal.chat('channel-voice', 'hi', user, 'c', 'g');
+        const prompt = promptSent(mockOpenAIClientLocal);
+        expect(prompt.startsWith('sp')).toBe(true);
+        expect(prompt).toMatch(/can't file or look up GitHub issues, run code or change yourself/);
+        expect(prompt).toMatch(/say so if asked/);
+        expect(prompt).toMatch(/can't confirm whether something asked for just before went through/);
+      });
+
+      it('is in the stateful prompt too, exactly once, without changing the personality', async () => {
+        const personality = { id: 'channel-voice', name: 'P', emoji: 'x', systemPrompt: 'sp' };
+        personalityManager.get.mockReturnValue(personality);
+        chatServiceLocal.mongoService = mockMongoService;
+        mockAgentClient.isHealthy.mockReturnValue(false);
+        await chatServiceLocal.chat('channel-voice', 'hi', user, 'c', 'g');
+        const prompt = promptSent(mockOpenAIClientLocal);
+        expect(prompt).toContain('You are in a group conversation');
+        expect(prompt.split('GitHub issues')).toHaveLength(2);
+        expect(personality.systemPrompt).toBe('sp');
+      });
+
+      it('leaves the agent path prompt and other personalities byte-identical', async () => {
+        await chatServiceLocal.chat('channel-voice', 'hi', user, 'c', 'g');
+        expect(mockAgentClient.chat.mock.calls[0][0].systemPrompt).not.toContain('GitHub');
+        await chatServiceLocal.chat('test-personality', 'hi', user, 'c', 'g');
+        expect(promptSent(mockOpenAIClientLocal)).toBe('sp');
+
+        mockOpenAIClientLocal.responses.create.mockClear();
+        chatServiceLocal.mongoService = mockMongoService;
+        await chatServiceLocal.chat('test-personality', 'hi', user, 'c', 'g');
+        expect(promptSent(mockOpenAIClientLocal)).toBe(
+          chatServiceLocal._buildGroupSystemPrompt({ systemPrompt: 'sp' }));
+      });
+    });
+
     describe('degradation is visible (audit group 1)', () => {
       const logger = require('../../logger');
       const personalityManager = require('../../personalities');

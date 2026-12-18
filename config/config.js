@@ -488,9 +488,10 @@ module.exports = {
     editorUrl: (process.env.HANGAR_EDITOR_URL || '').trim().replace(/\/+$/, ''),
   },
   // Software factory watcher: DMs the owner about posts by factory accounts
-  // on the repo. Off unless GITHUB_WATCH_ENABLED=true.
+  // on the repo. Off unless GITHUB_WATCH_ENABLED is true, 1 or yes (the same
+  // values the agent sidecar accepts for GITHUB_ISSUES_ENABLED).
   githubWatch: {
-    enabled: process.env.GITHUB_WATCH_ENABLED === 'true',
+    enabled: /^(true|1|yes)$/i.test((process.env.GITHUB_WATCH_ENABLED || '').trim()),
     repo: (process.env.GITHUB_REPO || 'akirasoft1/revenant').trim(),
     appId: (process.env.GITHUB_APP_ID || '').trim(),
     installationId: (process.env.GITHUB_APP_INSTALLATION_ID || '').trim(),

@@ -92,6 +92,17 @@ class GitHubAppClient {
     return this._token;
   }
 
+  /** The App itself (its `slug`, for one). Authenticated by the App JWT. */
+  async getApp() {
+    const r = await this._do(`${API_BASE}/app`, {
+      method: 'GET', headers: { ...HEADERS, Authorization: `Bearer ${this._appJwt()}` },
+    });
+    if (!r.ok) {
+      throw new Error(`GitHub GET /app failed: HTTP ${r.status}${r.body && r.body.message ? `: ${r.body.message}` : ''}`);
+    }
+    return r.body;
+  }
+
   async _tokenValue() {
     if (this._token && this._expiresAtMs - this._clock() > TOKEN_REFRESH_MARGIN_MS) return this._token;
     if (!this._minting) {

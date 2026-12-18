@@ -28,6 +28,7 @@ describe('GitHubWatchService', () => {
       throw new Error(`unexpected ${p}`);
     };
     github = {
+      getApp: jest.fn(async () => ({ slug: 'factory-bot' })),
       getAllSince: jest.fn(since),
       getAll: jest.fn(async (p) => {
         const m = /^\/pulls\/(\d+)\/reviews$/.exec(p);
@@ -48,10 +49,11 @@ describe('GitHubWatchService', () => {
       hasGitHubNotification: jest.fn(async (id) => notified.has(id)),
       recordGitHubNotification: jest.fn(async (id) => { notified.add(id); }),
       getGitHubPost: jest.fn(async (n) => posts[n] || null),
+      getGitHubPostByRequestId: jest.fn(async (id) => posts[id] || null),
     };
     user = { send: jest.fn().mockResolvedValue({}) };
     discord = { users: { fetch: jest.fn().mockResolvedValue(user) } };
-    config = { githubWatch: { enabled: true, repo: 'o/r', appId: '1', installationId: '2', factoryLogins: ['Factory-Bot'], notifyUserId: '999', intervalMs: 60000 } };
+    config = { githubWatch: { enabled: true, repo: 'o/r', appId: '1', installationId: '2', factoryLogins: ['Factory-Bot', 'Factory-Bot[bot]'], notifyUserId: '999', intervalMs: 60000 } };
   });
   afterEach(() => { svc && svc.stop(); jest.useRealTimers(); });
 
@@ -109,12 +111,55 @@ describe('GitHubWatchService', () => {
 
     it('logs the watched logins and warns about each one without the [bot] suffix', async () => {
       config.githubWatch.factoryLogins = ['my-app[bot]', 'plainuser'];
+      github.getApp.mockResolvedValue({ slug: 'my-app' });
       svc = make();
       await svc.start();
       expect(logger.info.mock.calls.map((c) => c[0]).join('\n')).toMatch(/my-app\[bot\].*plainuser/);
       const warns = logger.warn.mock.calls.map((c) => c[0]);
       expect(warns).toHaveLength(1);
       expect(warns[0]).toContain('plainuser');
+    });
+
+    it('logs an error naming the expected login when the App is not in the list', async () => {
+      github.getApp.mockResolvedValue({ slug: 'real-slug' });
+      svc = make();
+      await svc.start();
+      await jest.advanceTimersByTimeAsync(0);
+      expect(logger.error).toHaveBeenCalledTimes(1);
+      expect(logger.error.mock.calls[0][0]).toContain('real-slug[bot]');
+    });
+
+    it('accepts the App login in any case', async () => {
+      config.githubWatch.factoryLogins = ['FACTORY-bot[BOT]'];
+      svc = make();
+      await svc.start();
+      await jest.advanceTimersByTimeAsync(0);
+      expect(github.getApp).toHaveBeenCalledTimes(1);
+      expect(logger.error).not.toHaveBeenCalled();
+      expect(logger.warn).not.toHaveBeenCalled();
+    });
+
+    it.each([
+      ['fails', async () => { throw new Error('HTTP 502'); }],
+      ['has no slug', async () => ({})],
+    ])('warns and carries on when the login check %s', async (_name, impl) => {
+      config.githubWatch.factoryLogins = ['factory-bot[bot]'];
+      github.getApp.mockImplementation(impl);
+      svc = make();
+      await expect(svc.start()).resolves.toBe(true);
+      await jest.advanceTimersByTimeAsync(0);
+      expect(logger.warn).toHaveBeenCalledTimes(1);
+      expect(logger.error).not.toHaveBeenCalled();
+      expect(github.getAllSince).toHaveBeenCalledTimes(3);
+    });
+
+    it('a login check that never settles delays neither start() nor the first poll', async () => {
+      github.getApp.mockImplementation(() => new Promise(() => {}));
+      svc = make();
+      await expect(svc.start()).resolves.toBe(true);
+      await jest.advanceTimersByTimeAsync(0);
+      expect(github.getApp).toHaveBeenCalled();
+      expect(github.getAllSince).toHaveBeenCalledTimes(3);
     });
   });
 
@@ -151,6 +196,9 @@ describe('GitHubWatchService', () => {
       expect(msgs[3]).toMatch(/review comment/i);
       expect(msgs[4]).toMatch(/review/i);
       expect(msgs[4]).toMatch(/APPROVED/i);
+      // The pending review was skipped, not treated as an unusable post.
+      expect(state.since).toEqual(new Date(T0 - 120 * 1000));
+      expect(logger.error).not.toHaveBeenCalled();
       expect(discord.users.fetch).toHaveBeenCalledWith('999');
     });
 
@@ -185,6 +233,51 @@ describe('GitHubWatchService', () => {
       await svc.poll();
       expect(sent()).toHaveLength(2);
       expect(sent()[0].content).not.toContain('<@');
+    });
+
+    describe('requester by request ID', () => {
+      const RID = '0123456789abcdef0123456789abcdef';
+      const marker = (id) => `<!-- revenant-request: ${id} -->`;
+      beforeEach(() => { posts[RID] = { requester_id: '111', channel_id: '222', number: null }; });
+
+      it('falls back to the marker when no row has the number yet', async () => {
+        items.issues = [issue(7, 'factory-bot', { body: `text\n\n${marker(RID)}\n` })];
+        await svc.poll();
+        expect(sent()[0].content).toContain('Requested by <@111> in <#222>');
+      });
+
+      it('does not use the marker when a row has the number', async () => {
+        posts[7] = { requester_id: '333', channel_id: '222' };
+        items.issues = [issue(7, 'factory-bot', { body: marker(RID) })];
+        await svc.poll();
+        expect(sent()[0].content).toContain('<@333>');
+        expect(mongo.getGitHubPostByRequestId).not.toHaveBeenCalled();
+      });
+
+      it.each([
+        ['text after the marker', `${marker(RID)}\nmore`],
+        ['an ID in another format', marker('not-a-request-id')],
+        ['uppercase hex', marker(RID.toUpperCase())],
+        ['a longer ID', marker(`${RID}0`)],
+        ['no marker', 'text'],
+        ['no body', null],
+      ])('makes no lookup for %s', async (_name, body) => {
+        items.issues = [issue(7, 'factory-bot', { body })];
+        await svc.poll();
+        expect(sent()).toHaveLength(1);
+        expect(sent()[0].content).not.toContain('Requested by');
+        expect(mongo.getGitHubPostByRequestId).not.toHaveBeenCalled();
+      });
+
+      it('ignores the marker on PRs and on issues by anyone else', async () => {
+        items.issues = [
+          issue(7, 'someone-else', { body: marker(RID) }),
+          issue(8, 'factory-bot', { body: marker(RID), pull_request: {} }),
+        ];
+        await svc.poll();
+        expect(sent()).toHaveLength(1);
+        expect(mongo.getGitHubPostByRequestId).not.toHaveBeenCalled();
+      });
     });
 
     it('keeps untrusted titles from pinging, breaking lines or faking the link', async () => {

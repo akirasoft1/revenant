@@ -18,6 +18,14 @@ const LIMITS = {
   IDLE_TIMEOUT_MINUTES: 30
 };
 
+// Appended to the channel-voice prompt whenever direct OpenAI answers instead of
+// the agent. The agent's tools are missing there, but the history may show them in use.
+const NO_AGENT_TOOLS_NOTICE = `
+
+RIGHT NOW YOU HAVE NO TOOLS EXCEPT WEB SEARCH:
+- You can't file or look up GitHub issues, run code or change yourself. Never claim or imply that you did; say so if asked.
+- You can't confirm whether something asked for just before went through. Say that too if it comes up.`;
+
 class ChatService {
   constructor(openaiClient, config, mongoService, mem0Service = null, channelContextService = null, voiceProfileService = null, qdrantService = null, agentClient = null, recallService = null, { memberIdentity = null, speakerNames = null } = {}) {
     this.openaiClient = openaiClient;
@@ -1018,7 +1026,7 @@ ${context}`;
    * @private
    */
   async _directChat(personalityId, userMessage, user, channelId = null, guildId = null, imageUrl = null) {
-    const personality = personalityManager.get(personalityId);
+    let personality = personalityManager.get(personalityId);
 
     if (!personality) {
       // Check if personality exists but is unavailable (e.g., local LLM not running)
@@ -1052,6 +1060,11 @@ ${context}`;
         success: false,
         error: `Unknown personality: ${personalityId}`
       };
+    }
+
+    // channel-voice gets here only when the agent failed, is unhealthy or is off.
+    if (personalityId === 'channel-voice') {
+      personality = { ...personality, systemPrompt: personality.systemPrompt + NO_AGENT_TOOLS_NOTICE };
     }
 
     // Check if personality requires local LLM

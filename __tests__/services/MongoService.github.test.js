@@ -40,6 +40,13 @@ describe('MongoService GitHub watcher methods', () => {
     expect(coll.findOne).toHaveBeenCalledWith({ number: 7 });
   });
 
+  it('looks up a github_posts row by request ID', async () => {
+    const coll = { findOne: jest.fn().mockResolvedValue({ requester_id: '1' }) };
+    const svc = makeService({ github_posts: coll });
+    expect((await svc.getGitHubPostByRequestId('abc')).requester_id).toBe('1');
+    expect(coll.findOne).toHaveBeenCalledWith({ request_id: 'abc' });
+  });
+
   it('throws when Mongo is not connected or errors', async () => {
     const svc = Object.create(MongoService.prototype);
     svc.db = null;

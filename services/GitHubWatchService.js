@@ -15,6 +15,9 @@ const logger = require('../logger');
 const OVERLAP_MS = 120 * 1000;
 const MAX_TITLE_CHARS = 200;
 const DM_LIMIT = 2000;
+// The agent sidecar ends every issue body it files with this line
+// (`_marker` in agent-sidecar/src/github_issues.py; the ID is uuid4().hex).
+const REQUEST_MARKER = /<!-- revenant-request: ([0-9a-f]{32}) -->\s*$/;
 
 // Untrusted text in a DM: one line, no Markdown, no mention or channel syntax.
 function safeText(text, max = MAX_TITLE_CHARS) {
@@ -63,9 +66,25 @@ class GitHubWatchService {
     this.timer = setInterval(() => this.poll(), c.intervalMs);
     this.timer.unref();
     // Not awaited: a slow GitHub or Mongo must not hold up the `ready` handler.
-    // poll() never rejects.
+    // Neither call rejects.
     this.poll();
+    this._checkAppLogin();
     return true;
+  }
+
+  // A wrong factory login fails silently (nothing ever matches), so compare the
+  // list with the App's own login. Never throws.
+  async _checkAppLogin() {
+    try {
+      const app = await this.github.getApp();
+      if (!app || !app.slug) throw new Error('GitHub returned no App slug');
+      const expected = `${app.slug}[bot]`;
+      if (!this.cfg.factoryLogins.some((l) => l.toLowerCase() === expected.toLowerCase())) {
+        logger.error(`GitHub watcher: this App posts as "${expected}", which is not in GITHUB_FACTORY_LOGINS (${this.cfg.factoryLogins.join(', ')}), so its posts are not announced. Add "${expected}".`);
+      }
+    } catch (err) {
+      logger.warn(`GitHub watcher: could not check the App's login against GITHUB_FACTORY_LOGINS: ${err.message}`);
+    }
   }
 
   stop() {
@@ -133,7 +152,8 @@ class GitHubWatchService {
     };
 
     for (const i of issues) {
-      add(i, i.created_at, { kind: i.pull_request ? 'PR' : 'issue', title: i.title, number: i.pull_request ? null : i.number });
+      const fields = i.pull_request ? { kind: 'PR' } : { kind: 'issue', number: i.number, body: i.body };
+      add(i, i.created_at, { ...fields, title: i.title });
     }
     for (const c of issueComments) {
       const n = numberFrom(c.issue_url);
@@ -184,10 +204,15 @@ class GitHubWatchService {
     }
   }
 
-  async _requesterLine(number) {
+  async _requesterLine({ number, body }) {
     if (number == null) return null;
     try {
-      const row = await this.mongo.getGitHubPost(number);
+      let row = await this.mongo.getGitHubPost(number);
+      if (!row) {
+        // The agent saves the number after GitHub answers (never, if the answer was lost).
+        const marker = REQUEST_MARKER.exec(body || '');
+        if (marker) row = await this.mongo.getGitHubPostByRequestId(marker[1]);
+      }
       if (!row || !/^\d+$/.test(String(row.requester_id))) return null;
       const where = /^\d+$/.test(String(row.channel_id)) ? ` in <#${row.channel_id}>` : '';
       return `Requested by <@${row.requester_id}>${where}`;
@@ -199,7 +224,7 @@ class GitHubWatchService {
 
   async _send(post) {
     const lines = [`**GitHub ${post.kind}:** ${safeText(post.title)}`, `<${post.url}>`];
-    const requester = await this._requesterLine(post.number);
+    const requester = await this._requesterLine(post);
     if (requester) lines.push(requester);
     const user = await this.discordClient.users.fetch(this.cfg.notifyUserId);
     await user.send({ content: lines.join('\n').slice(0, DM_LIMIT), allowedMentions: { parse: [] } });

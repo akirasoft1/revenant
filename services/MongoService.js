@@ -1461,6 +1461,10 @@ class MongoService {
         return this._githubDb().collection('github_posts').findOne({ number });
     }
 
+    async getGitHubPostByRequestId(requestId) {
+        return this._githubDb().collection('github_posts').findOne({ request_id: requestId });
+    }
+
     // ==================== RECALL LEDGER ====================
 
     async getRecallLedger(memoryKeys) {

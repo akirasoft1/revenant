@@ -102,6 +102,26 @@ describe('GitHubAppClient', () => {
     expect(await make().getAll('/issues')).toEqual([{ id: 1 }]);
   });
 
+  describe('getApp', () => {
+    it('calls GET /app with the App JWT, not an installation token', async () => {
+      fetchImpl.mockResolvedValueOnce(res(200, { slug: 'my-app' }));
+      expect(await make().getApp()).toEqual({ slug: 'my-app' });
+      expect(fetchImpl).toHaveBeenCalledTimes(1);
+      const [url, init] = fetchImpl.mock.calls[0];
+      expect(url).toBe('https://api.github.com/app');
+      expect(init.method).toBe('GET');
+      const [h, p, s] = init.headers.Authorization.replace('Bearer ', '').split('.');
+      expect(crypto.verify('RSA-SHA256', Buffer.from(`${h}.${p}`), publicKey, Buffer.from(s, 'base64url'))).toBe(true);
+    });
+
+    it('throws with the status and no JWT on an error', async () => {
+      fetchImpl.mockResolvedValueOnce(res(401, { message: 'Bad credentials' }));
+      const err = await make().getApp().catch((e) => e);
+      expect(err.message).toMatch(/401: Bad credentials/);
+      expect(err.message).not.toContain(fetchImpl.mock.calls[0][1].headers.Authorization.slice(7));
+    });
+  });
+
   describe('getAllSince', () => {
     const mk = (id, updated) => ({ node_id: `N${id}`, id, updated_at: updated });
     const ts = (n) => new Date(Date.parse('2026-12-18T00:00:00Z') + n * 1000).toISOString();
