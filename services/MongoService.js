@@ -70,6 +70,9 @@ class MongoService {
             this.db.collection('recall_comparisons').createIndex(
               { ts: 1 }
             ).catch(err => logger.debug(`Index creation (recall_comparisons): ${err.message}`));
+            this.db.collection('github_notifications').createIndex(
+              { nodeId: 1 }, { unique: true }
+            ).catch(err => logger.debug(`Index creation (github_notifications): ${err.message}`));
         } catch (error) {
             // Retry with capped exponential backoff. Without this, an outage
             // restart that races MongoDB's own startup leaves this.db null
@@ -1424,6 +1427,38 @@ class MongoService {
             logger.error(`Error fetching recent channel messages for ${channelId}: ${error.message}`);
             return [];
         }
+    }
+
+    // ==================== GITHUB WATCHER ====================
+    // These throw on a Mongo error: the watcher must know a DM was not recorded.
+
+    _githubDb() {
+        if (!this.db) throw new Error('Not connected to MongoDB');
+        return this.db;
+    }
+
+    async getGitHubWatchState() {
+        const doc = await this._githubDb().collection('github_watch_state').findOne({ _id: 'cursor' });
+        return doc ? { startedAt: doc.startedAt, since: doc.since } : null;
+    }
+
+    async saveGitHubWatchState({ startedAt, since }) {
+        await this._githubDb().collection('github_watch_state')
+            .updateOne({ _id: 'cursor' }, { $set: { startedAt, since } }, { upsert: true });
+    }
+
+    async hasGitHubNotification(nodeId) {
+        return Boolean(await this._githubDb().collection('github_notifications').findOne({ nodeId }));
+    }
+
+    async recordGitHubNotification(nodeId, url) {
+        await this._githubDb().collection('github_notifications')
+            .updateOne({ nodeId }, { $setOnInsert: { nodeId, url, notifiedAt: new Date() } }, { upsert: true });
+    }
+
+    // Row written by the agent sidecar's issue tool (`github_posts`), by number.
+    async getGitHubPost(number) {
+        return this._githubDb().collection('github_posts').findOne({ number });
     }
 
     // ==================== RECALL LEDGER ====================

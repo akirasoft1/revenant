@@ -487,6 +487,19 @@ module.exports = {
     // Empty = no footer.
     editorUrl: (process.env.HANGAR_EDITOR_URL || '').trim().replace(/\/+$/, ''),
   },
+  // Software factory watcher: DMs the owner about posts by factory accounts
+  // on the repo. Off unless GITHUB_WATCH_ENABLED=true.
+  githubWatch: {
+    enabled: process.env.GITHUB_WATCH_ENABLED === 'true',
+    repo: (process.env.GITHUB_REPO || 'akirasoft1/revenant').trim(),
+    appId: (process.env.GITHUB_APP_ID || '').trim(),
+    installationId: (process.env.GITHUB_APP_INSTALLATION_ID || '').trim(),
+    privateKeyPath: process.env.GITHUB_APP_PRIVATE_KEY_PATH || '/var/secrets/github-app/private-key.pem',
+    // Logins (comma-separated, case-insensitive) whose posts are announced
+    factoryLogins: (process.env.GITHUB_FACTORY_LOGINS || '').split(',').map(l => l.trim()).filter(Boolean),
+    notifyUserId: (process.env.GITHUB_NOTIFY_USER_ID || (process.env.BOT_ADMIN_USER_IDS || '').split(',')[0] || '').trim(),
+    intervalMs: 60000
+  },
   // Health check server configuration for Kubernetes probes
   health: {
     // Enable/disable health check server

@@ -424,6 +424,21 @@ class DiscordBot {
       );
     }
 
+    // Software factory watcher: DM the owner about factory accounts' GitHub posts
+    this.githubWatchService = null;
+    if (config.githubWatch.enabled) {
+      const GitHubAppClient = require('./services/GitHubAppClient');
+      const GitHubWatchService = require('./services/GitHubWatchService');
+      const gw = config.githubWatch;
+      this.githubWatchService = new GitHubWatchService({
+        github: new GitHubAppClient({
+          appId: gw.appId, installationId: gw.installationId, privateKeyPath: gw.privateKeyPath, repo: gw.repo,
+          permissions: { issues: 'read', pull_requests: 'read' },
+        }),
+        mongoService: this.mongoService, discordClient: this.client, config,
+      });
+    }
+
     // Initialize Veo (video generation) service
     this.veoService = null;
     if (config.veo.enabled && config.veo.projectId && config.veo.gcsBucket) {
@@ -694,6 +709,15 @@ class DiscordBot {
           logger.info('Linkwarden polling service started successfully');
         } else {
           logger.error('Failed to start Linkwarden polling service - check configuration');
+        }
+      }
+
+      // Start the GitHub watcher if enabled (never blocks or breaks ready)
+      if (this.githubWatchService) {
+        try {
+          await this.githubWatchService.start();
+        } catch (error) {
+          logger.error(`GitHub watcher failed to start: ${error.stack || error.message}`);
         }
       }
 
@@ -1271,6 +1295,9 @@ if (require.main === module) {
       // Stop Linkwarden polling if active
       if (bot.linkwardenPollingService) {
         bot.linkwardenPollingService.stop();
+      }
+      if (bot.githubWatchService) {
+        bot.githubWatchService.stop();
       }
       // Stop health server if running
       if (bot.healthServer) {
