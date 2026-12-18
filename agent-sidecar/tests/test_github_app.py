@@ -253,3 +253,26 @@ async def test_error_text_for_bad_key_has_no_key_material(tmp_path):
     with pytest.raises(GitHubError) as ei:
         await client.request("GET", "/x")
     assert "SECRETBODY" not in str(ei.value)
+
+
+@pytest.mark.parametrize("resp", [
+    httpx.Response(201, content=b"<html>not json</html>"),
+    httpx.Response(201, json=["not", "a", "dict"]),
+    httpx.Response(201, json={"expires_at": "2099-01-01T00:00:00Z"}),
+    httpx.Response(201, json={"token": 12345}),
+])
+async def test_malformed_token_response_is_a_github_error(key_path, resp):
+    client, _ = make_client(key_path, lambda r: resp)
+    with pytest.raises(GitHubError) as ei:
+        await client.request("POST", "/repos/akirasoft1/revenant/issues", json={})
+    assert ei.value.maybe_applied is False
+
+
+@pytest.mark.parametrize("method,maybe", [("POST", True), ("GET", False)])
+async def test_2xx_with_non_json_body_is_a_github_error(key_path, method, maybe):
+    clock = Clock()
+    handler = token_handler(clock, lambda r: httpx.Response(201, content=b"<html>oops</html>"))
+    client, _ = make_client(key_path, handler, clock)
+    with pytest.raises(GitHubError) as ei:
+        await client.request(method, "/repos/akirasoft1/revenant/issues")
+    assert ei.value.maybe_applied is maybe

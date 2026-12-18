@@ -92,12 +92,18 @@ class GitHubAppClient:
         if resp.status_code != 201:
             raise GitHubError(f"GitHub token request failed: HTTP {resp.status_code}: {_api_message(resp)}",
                               status=resp.status_code)
-        body = resp.json()
+        try:
+            body = resp.json()
+            token = body["token"]
+            if not isinstance(token, str) or not token:
+                raise TypeError("token is not a string")
+        except (ValueError, KeyError, TypeError):
+            raise GitHubError("GitHub token response was malformed") from None
         try:
             expires_at = datetime.fromisoformat(body["expires_at"]).timestamp()
         except (KeyError, ValueError, TypeError):
             expires_at = self._clock() + 3600
-        self._token, self._expires_at = body["token"], expires_at
+        self._token, self._expires_at = token, expires_at
         return self._token
 
     async def _token_value(self) -> str:
@@ -146,4 +152,11 @@ class GitHubAppClient:
             raise GitHubError(f"GitHub {method} {path} failed: HTTP {resp.status_code}: {_api_message(resp)}",
                               status=resp.status_code,
                               maybe_applied=method != "GET" and resp.status_code >= 500)
-        return resp.json() if resp.content else None
+        if not resp.content:
+            return None
+        try:
+            return resp.json()
+        except ValueError:
+            # A 2xx means a write landed even though we can't read the answer.
+            raise GitHubError(f"GitHub {method} {path} answered HTTP {resp.status_code} with a non-JSON body",
+                              status=resp.status_code, maybe_applied=method != "GET") from None
