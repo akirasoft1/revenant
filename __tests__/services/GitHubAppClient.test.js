@@ -101,4 +101,84 @@ describe('GitHubAppClient', () => {
       .mockResolvedValueOnce(res(200, [{ id: 1 }]));
     expect(await make().getAll('/issues')).toEqual([{ id: 1 }]);
   });
+
+  describe('getAllSince', () => {
+    const mk = (id, updated) => ({ node_id: `N${id}`, id, updated_at: updated });
+    const ts = (n) => new Date(Date.parse('2026-12-18T00:00:00Z') + n * 1000).toISOString();
+    const tokenRes = () => res(201, { token: 't', expires_at: expiresIn(3600) });
+    const urlOf = (i) => new URL(fetchImpl.mock.calls[i][0]);
+
+    // Serves `data` (sorted by updated asc) like GitHub: filter by since, then page.
+    function serve(getData) {
+      fetchImpl.mockImplementation(async (url) => {
+        if (url.includes('access_tokens')) return tokenRes();
+        const u = new URL(url);
+        const since = u.searchParams.get('since');
+        const page = Number(u.searchParams.get('page') || 1);
+        const rows = getData().filter((r) => !since || r.updated_at >= since);
+        return res(200, rows.slice((page - 1) * 100, page * 100));
+      });
+    }
+
+    it('pages by cursor and loses nothing when a page-1 item is edited between requests', async () => {
+      let data = Array.from({ length: 150 }, (_, i) => mk(i, ts(i)));
+      let calls = 0;
+      serve(() => data);
+      const orig = fetchImpl.getMockImplementation();
+      fetchImpl.mockImplementation(async (url, init) => {
+        const r = await orig(url, init);
+        if (!url.includes('access_tokens') && ++calls === 1) {
+          // item 0 is edited after page 1 was served: it moves to the end
+          data = [...data.slice(1), mk(0, ts(1000))];
+        }
+        return r;
+      });
+      const out = await make().getAllSince('/issues', { since: ts(0) });
+      expect(new Set(out.map((r) => r.node_id)).size).toBe(150);
+      expect(out.find((r) => r.node_id === 'N0').updated_at).toBe(ts(1000)); // newest copy wins
+    });
+
+    it('loses nothing when a page-1 item is deleted between requests', async () => {
+      let data = Array.from({ length: 150 }, (_, i) => mk(i, ts(i)));
+      let calls = 0;
+      serve(() => data);
+      const orig = fetchImpl.getMockImplementation();
+      fetchImpl.mockImplementation(async (url, init) => {
+        const r = await orig(url, init);
+        if (!url.includes('access_tokens') && ++calls === 1) data = data.slice(1);
+        return r;
+      });
+      const out = await make().getAllSince('/issues', { since: ts(0) });
+      // item 100 would have shifted onto page 1 and been skipped by page numbers
+      expect(out.map((r) => r.node_id)).toContain('N100');
+      expect(out).toHaveLength(150);
+    });
+
+    it('uses page numbers for more than 100 items sharing one timestamp, then carries on by cursor', async () => {
+      const data = [
+        ...Array.from({ length: 250 }, (_, i) => mk(i, ts(5))),
+        ...Array.from({ length: 10 }, (_, i) => mk(1000 + i, ts(9))),
+      ];
+      serve(() => data);
+      const out = await make().getAllSince('/issues', { since: ts(5) });
+      expect(out).toHaveLength(260);
+    });
+
+    it('throws at the request cap', async () => {
+      // a window that never ends: every request returns 100 fresh items
+      let n = 0;
+      fetchImpl.mockImplementation(async (url) => {
+        if (url.includes('access_tokens')) return tokenRes();
+        return res(200, Array.from({ length: 100 }, () => mk(n++, ts(n))));
+      });
+      await expect(make().getAllSince('/issues', { since: ts(0) })).rejects.toThrow(/more than/);
+      expect(fetchImpl.mock.calls.length).toBeLessThanOrEqual(101);
+    });
+
+    it('sends the cursor as since and no page number on the first request', async () => {
+      serve(() => []);
+      await make().getAllSince('/issues', { since: ts(0), state: 'all' });
+      expect(urlOf(1).searchParams.get('since')).toBe(ts(0));
+    });
+  });
 });

@@ -21,11 +21,15 @@ describe('GitHubWatchService', () => {
     jest.useFakeTimers({ now: T0 });
     jest.clearAllMocks();
     items = { issues: [], issueComments: [], pullComments: [], reviews: {} };
+    const since = async (p) => {
+      if (p === '/issues') return items.issues;
+      if (p === '/issues/comments') return items.issueComments;
+      if (p === '/pulls/comments') return items.pullComments;
+      throw new Error(`unexpected ${p}`);
+    };
     github = {
+      getAllSince: jest.fn(since),
       getAll: jest.fn(async (p) => {
-        if (p === '/issues') return items.issues;
-        if (p === '/issues/comments') return items.issueComments;
-        if (p === '/pulls/comments') return items.pullComments;
         const m = /^\/pulls\/(\d+)\/reviews$/.exec(p);
         if (m) {
           const r = items.reviews[m[1]];
@@ -69,6 +73,7 @@ describe('GitHubWatchService', () => {
       items.issues = [issue(1, 'factory-bot', { created_at: iso(-100) })];
       svc = make();
       expect(await svc.start()).toBe(true);
+      await jest.advanceTimersByTimeAsync(0);
       expect(mongo.saveGitHubWatchState).toHaveBeenCalledWith({ startedAt: new Date(T0), since: new Date(T0) });
       expect(user.send).not.toHaveBeenCalled();
     });
@@ -76,20 +81,40 @@ describe('GitHubWatchService', () => {
     it('polls right away and then every intervalMs; the timer is unref-ed', async () => {
       svc = make();
       await svc.start();
-      expect(github.getAll).toHaveBeenCalledTimes(3);
+      await jest.advanceTimersByTimeAsync(0);
+      expect(github.getAllSince).toHaveBeenCalledTimes(3);
       await jest.advanceTimersByTimeAsync(60000);
-      expect(github.getAll).toHaveBeenCalledTimes(6);
+      expect(github.getAllSince).toHaveBeenCalledTimes(6);
       expect(svc.timer.hasRef()).toBe(false);
       svc.stop();
       await jest.advanceTimersByTimeAsync(120000);
-      expect(github.getAll).toHaveBeenCalledTimes(6);
+      expect(github.getAllSince).toHaveBeenCalledTimes(6);
     });
 
     it('never throws when the first poll cannot reach Mongo', async () => {
       mongo.getGitHubWatchState.mockRejectedValue(new Error('mongo down'));
       svc = make();
       await expect(svc.start()).resolves.toBe(true);
+      await jest.advanceTimersByTimeAsync(0);
       expect(logger.error).toHaveBeenCalled();
+    });
+
+    it('resolves while the first poll never settles, and the poll still ran', async () => {
+      github.getAllSince.mockImplementation(() => new Promise(() => {}));
+      svc = make();
+      await expect(svc.start()).resolves.toBe(true);
+      await jest.advanceTimersByTimeAsync(0);
+      expect(github.getAllSince).toHaveBeenCalled();
+    });
+
+    it('logs the watched logins and warns about each one without the [bot] suffix', async () => {
+      config.githubWatch.factoryLogins = ['my-app[bot]', 'plainuser'];
+      svc = make();
+      await svc.start();
+      expect(logger.info.mock.calls.map((c) => c[0]).join('\n')).toMatch(/my-app\[bot\].*plainuser/);
+      const warns = logger.warn.mock.calls.map((c) => c[0]);
+      expect(warns).toHaveLength(1);
+      expect(warns[0]).toContain('plainuser');
     });
   });
 
@@ -140,7 +165,7 @@ describe('GitHubWatchService', () => {
       items.issues = [issue(1, 'factory-bot', { created_at: iso(-5) })];
       items.issueComments = [{ node_id: 'IC_1', issue_url: 'https://api.github.com/repos/o/r/issues/1', html_url: 'u', user: { login: 'factory-bot' }, created_at: iso(-50) }];
       await svc.poll();
-      expect(github.getAll).toHaveBeenCalledWith('/issues', { state: 'all', sort: 'updated', direction: 'asc', since: expect.any(String) });
+      expect(github.getAllSince).toHaveBeenCalledWith('/issues', { state: 'all', sort: 'updated', direction: 'asc', since: expect.any(String) });
       expect(sent()[0].content).toMatch(/comment/i);
       expect(sent()[1].content).toMatch(/issue/i);
     });
@@ -235,7 +260,7 @@ describe('GitHubWatchService', () => {
     });
 
     it('leaves since alone on a GitHub error and never throws', async () => {
-      github.getAll.mockRejectedValue(new Error('rate limited'));
+      github.getAllSince.mockRejectedValue(new Error('rate limited'));
       await expect(svc.poll()).resolves.toBeUndefined();
       expect(mongo.saveGitHubWatchState).not.toHaveBeenCalled();
       expect(logger.error).toHaveBeenCalled();
@@ -258,10 +283,50 @@ describe('GitHubWatchService', () => {
       expect(logger.error).toHaveBeenCalled();
     });
 
+    it('logs a skipped tick at error once the running poll is older than 5 intervals, at most once per 5 intervals', async () => {
+      github.getAllSince.mockImplementation(() => new Promise(() => {}));
+      svc.poll();
+      await jest.advanceTimersByTimeAsync(0);
+      await jest.advanceTimersByTimeAsync(60000);
+      await svc.poll();
+      expect(logger.error).not.toHaveBeenCalled();
+      await jest.advanceTimersByTimeAsync(5 * 60000);
+      await svc.poll();
+      expect(logger.error).toHaveBeenCalledTimes(1);
+      await svc.poll();
+      expect(logger.error).toHaveBeenCalledTimes(1);
+      await jest.advanceTimersByTimeAsync(5 * 60000);
+      await svc.poll();
+      expect(logger.error).toHaveBeenCalledTimes(2);
+      expect(github.getAllSince).toHaveBeenCalledTimes(3); // only the one stuck poll
+    });
+
+    it('treats a factory post without a node_id or with a bad date as a failure, with its URL', async () => {
+      items.issues = [
+        issue(1, 'factory-bot', { node_id: undefined }),
+        issue(2, 'factory-bot', { created_at: 'garbage' }),
+        issue(3, 'factory-bot'),
+      ];
+      await svc.poll();
+      expect(sent()).toHaveLength(1);
+      const errs = logger.error.mock.calls.map((c) => c[0]).join('\n');
+      expect(errs).toContain('https://github.com/o/r/issues/1');
+      expect(errs).toContain('https://github.com/o/r/issues/2');
+      expect(mongo.saveGitHubWatchState).not.toHaveBeenCalled();
+    });
+
+    it('does not cut a title through an emoji', async () => {
+      items.issues = [issue(1, 'factory-bot', { title: `${'a'.repeat(199)}\u{1F600}b` })];
+      await svc.poll();
+      const { content } = sent()[0];
+      expect(content).toContain('\u{1F600}');
+      expect(content).not.toMatch(/[\ud800-\udbff](?![\udc00-\udfff])|(?<![\ud800-\udbff])[\udc00-\udfff]/);
+    });
+
     it('skips a tick while a poll is running', async () => {
       let release;
       const gate = new Promise((r) => { release = r; });
-      github.getAll.mockImplementation(async () => { await gate; return []; });
+      github.getAllSince.mockImplementation(async () => { await gate; return []; });
       const first = svc.poll();
       await svc.poll();
       expect(mongo.getGitHubWatchState).toHaveBeenCalledTimes(1);

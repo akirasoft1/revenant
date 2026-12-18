@@ -19,7 +19,8 @@ const DM_LIMIT = 2000;
 // Untrusted text in a DM: one line, no Markdown, no mention or channel syntax.
 function safeText(text, max = MAX_TITLE_CHARS) {
   const oneLine = String(text ?? '').replace(/[\p{Cc}\p{Cf}\u2028\u2029]+/gu, ' ').replace(/\s+/g, ' ').trim();
-  const cut = oneLine.length > max ? `${oneLine.slice(0, max)}…` : oneLine;
+  const points = Array.from(oneLine); // by code point: never splits an emoji
+  const cut = points.length > max ? `${points.slice(0, max).join('')}…` : oneLine;
   return cut.replace(/[\\`*_~|>#[\]()<@:!-]/g, '\\$&');
 }
 
@@ -36,6 +37,8 @@ class GitHubWatchService {
     this.cfg = config.githubWatch;
     this.timer = null;
     this.polling = false;
+    this.pollBeganAt = 0;
+    this.lastStuckLogAt = 0;
   }
 
   async start() {
@@ -51,10 +54,17 @@ class GitHubWatchService {
       return false;
     }
     if (this.timer) return true;
+    logger.info(`GitHub watcher started for ${c.repo}, every ${c.intervalMs}ms, watching: ${c.factoryLogins.join(', ')}`);
+    // GitHub reports App authors as <app-slug>[bot]; a bare name may be a typo
+    // (or a normal user account), so it still starts.
+    for (const login of c.factoryLogins.filter((l) => !/\[bot\]$/i.test(l))) {
+      logger.warn(`GitHub watcher: "${login}" has no [bot] suffix; GitHub App authors appear as <app-slug>[bot]. Fine for a normal user account, otherwise nothing will match.`);
+    }
     this.timer = setInterval(() => this.poll(), c.intervalMs);
     this.timer.unref();
-    await this.poll();
-    logger.info(`GitHub watcher started for ${c.repo}, every ${c.intervalMs}ms`);
+    // Not awaited: a slow GitHub or Mongo must not hold up the `ready` handler.
+    // poll() never rejects.
+    this.poll();
     return true;
   }
 
@@ -66,10 +76,18 @@ class GitHubWatchService {
   /** One pass. Never throws. */
   async poll() {
     if (this.polling) {
-      logger.debug('GitHub watcher: previous poll still running, skipping this tick');
+      const now = Date.now();
+      const window = 5 * this.cfg.intervalMs;
+      if (now - this.pollBeganAt > window && now - this.lastStuckLogAt >= window) {
+        this.lastStuckLogAt = now;
+        logger.error(`GitHub watcher: a poll has been running for ${Math.round((now - this.pollBeganAt) / 1000)}s and is probably stuck; no new polls start until it ends`);
+      } else {
+        logger.debug('GitHub watcher: previous poll still running, skipping this tick');
+      }
       return;
     }
     this.polling = true;
+    this.pollBeganAt = Date.now();
     try {
       await this._poll();
     } catch (err) {
@@ -93,9 +111,9 @@ class GitHubWatchService {
     const params = { sort: 'updated', direction: 'asc', since: sinceIso };
 
     const [issues, issueComments, pullComments] = await Promise.all([
-      this.github.getAll('/issues', { state: 'all', ...params }),
-      this.github.getAll('/issues/comments', params),
-      this.github.getAll('/pulls/comments', params),
+      this.github.getAllSince('/issues', { state: 'all', ...params }),
+      this.github.getAllSince('/issues/comments', params),
+      this.github.getAllSince('/pulls/comments', params),
     ]);
 
     let clean = true;
@@ -104,7 +122,13 @@ class GitHubWatchService {
     const add = (item, created, fields) => {
       if (!item.user || !logins.has(String(item.user.login).toLowerCase())) return;
       const at = Date.parse(created);
-      if (!item.node_id || !Number.isFinite(at) || at < startedAtMs) return;
+      if (Number.isFinite(at) && at < startedAtMs) return;
+      if (!item.node_id || !Number.isFinite(at)) {
+        // Can't be keyed or ordered: say so and hold the cursor instead of losing it.
+        clean = false;
+        logger.error(`GitHub watcher: a post by ${item.user.login} has no usable node_id or date, so it cannot be announced: ${item.html_url}`);
+        return;
+      }
       candidates.push({ nodeId: item.node_id, url: item.html_url, at, ...fields });
     };
 

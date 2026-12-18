@@ -233,7 +233,7 @@ Parallel music generation surface via ElevenLabs' `POST /v1/music` (Compose Musi
 - **Source Credibility**: Star ratings for known sources
 
 #### GitHub Factory Watcher
-- **Owner DMs**: with `GITHUB_WATCH_ENABLED=true`, polls the repo every 60s and DMs `GITHUB_NOTIFY_USER_ID` (default: first `BOT_ADMIN_USER_IDS`) about each issue, PR, comment, review comment and review by a login in `GITHUB_FACTORY_LOGINS`. Send first, record the node ID after: a DM may repeat, never get lost.
+- **Owner DMs**: with `GITHUB_WATCH_ENABLED=true`, polls the repo every 60s and DMs `GITHUB_NOTIFY_USER_ID` (default: first `BOT_ADMIN_USER_IDS`) about each issue, PR, comment, review comment and review by a login in `GITHUB_FACTORY_LOGINS`. GitHub App authors appear as `<app-slug>[bot]`, so list that exact form; the startup log shows the watched logins and warns about any without the suffix. Send first, record the node ID after: a DM may repeat, never get lost.
 
 #### Linkwarden Integration
 - **Self-hosted Archiving**: Archive articles via Linkwarden

@@ -18,6 +18,7 @@ const JWT_BACKDATE_S = 60; // tolerate clock skew between us and GitHub
 const JWT_LIFETIME_S = 540; // GitHub's cap is 600
 const PER_PAGE = 100;
 const MAX_PAGES = 100;
+const MAX_REQUESTS = 100;
 const HEADERS = { Accept: 'application/vnd.github+json', 'User-Agent': 'revenant-factory' };
 
 const b64 = (v) => Buffer.from(typeof v === 'string' ? v : JSON.stringify(v)).toString('base64url');
@@ -130,6 +131,45 @@ class GitHubAppClient {
       if (items.length < PER_PAGE) return out;
     }
     throw new Error(`GitHub ${path} returned more than ${MAX_PAGES} pages`);
+  }
+
+  /**
+   * Like getAll, for a list sorted by `updated` ascending with a `since`
+   * filter. Page numbers would skip an item when one on an earlier page is
+   * edited or deleted mid-listing, so after a full page the next request moves
+   * `since` to the last item's updated_at instead. `since` is inclusive, so the
+   * boundary item comes back: results are deduped by node_id, newest copy wins.
+   * When a full page does not move the cursor (100+ items share a timestamp),
+   * page numbers cover that timestamp only. Throws past MAX_REQUESTS.
+   * @param {string} path
+   * @param {Object} params - must include `since`
+   * @returns {Promise<Array>}
+   */
+  async getAllSince(path, params) {
+    const byId = new Map();
+    const unkeyed = [];
+    let cursor = params.since;
+    let page = null; // only set while paging within one timestamp
+    for (let requests = 0; requests < MAX_REQUESTS; requests++) {
+      const qs = new URLSearchParams({ ...params, since: cursor, per_page: String(PER_PAGE) });
+      if (page) qs.set('page', String(page));
+      const items = await this._get(`${API_BASE}/repos/${this.repo}${path}?${qs}`);
+      if (!Array.isArray(items)) throw new Error(`GitHub ${path} did not return a list`);
+      for (const item of items) {
+        if (!item.node_id) { unkeyed.push(item); continue; }
+        const old = byId.get(item.node_id);
+        if (!old || Date.parse(item.updated_at) >= Date.parse(old.updated_at)) byId.set(item.node_id, item);
+      }
+      if (items.length < PER_PAGE) return [...byId.values(), ...unkeyed];
+      const last = items[items.length - 1].updated_at;
+      if (Date.parse(last) > Date.parse(cursor)) {
+        cursor = last;
+        page = null;
+      } else {
+        page = (page || 1) + 1;
+      }
+    }
+    throw new Error(`GitHub ${path} needed more than ${MAX_REQUESTS} requests`);
   }
 }
 
