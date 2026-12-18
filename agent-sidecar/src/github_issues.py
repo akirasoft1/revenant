@@ -7,15 +7,16 @@ them, so every rule lives in code and holds whatever it passes:
 
 - the repo comes from config, never an argument; the requester is bound per
   turn (`ChatRequest.user_id`), never an argument;
-- local refusals (bad kind, blank/oversized text, 15+ digit runs, a turn that
-  read the private org guides, unknown requester, per-turn cap) and the
-  duplicate search all happen BEFORE a limit slot is reserved, so a refused
-  call costs nothing;
+- local refusals (bad kind, blank/oversized text, 15+ digit runs, a turn or
+  recently a channel that read the private org guides, unknown requester,
+  per-turn caps on issues and on failed attempts) and the duplicate search all
+  happen BEFORE a limit slot is reserved, so a refused call costs nothing;
 - per-user and per-day limits are counted from Mongo `github_posts` rows
   (`pending`, `created` and `maybe_created` count; `failed` does not), under
   one process-wide lock held across count and insert (the agent is
   single-replica `Recreate`);
-- `@mentions` are neutralised so the bot can't ping anyone;
+- `@mentions` are neutralised so the bot can't ping anyone, and so are
+  references to other repos, which would leave an event on their issues;
 - a write whose outcome is unknown (timeout, 5xx) is never retried: the body
   carries a hidden request marker and the tool looks the issue up by it
   (a list call, not search, whose index lags) before reporting.
@@ -25,7 +26,9 @@ Nothing here raises into the turn; errors are `{"error": code, "message": text}`
 """
 import asyncio
 import logging
+import math
 import re
+import time
 import uuid
 from datetime import datetime, timezone
 from typing import Any, Callable
@@ -45,11 +48,21 @@ _DISCORD_ID = re.compile(r"[0-9]{1,32}")
 # Markdown decodes these to "@", so they can form a mention too.
 _AT_ENTITY = re.compile(r"(?:&#0*64(?![0-9])|&#[xX]0*40(?![0-9a-fA-F])|&commat);?")
 _MENTION = re.compile(r"@(?=[\w&])")  # "@&#115;omeone" decodes to a mention as well
+# Any other character reference: it could spell part of a cross-repo reference.
+_ENTITY = re.compile(r"&(?=#|\w+;)")
+# "#12" stays a link to our own issue only after a character that can't end a
+# repo name, whatever Markdown makes of it ("\\" disappears, "_" is a name).
+_JOINED_ISSUE_NUMBER = re.compile(r"(?<=[^ \t\r\n(\[*,#])#(?=\d)")
+_GITHUB_HOST = re.compile(r"(github)(?=(?:%2e|\W){1,3}com)", re.IGNORECASE)
+_PATH_ESCAPE = re.compile(r"/\.\.|%2e|\\", re.IGNORECASE)
 _WORD = re.compile(r"[^\W_]{3,}")
 _STOPWORDS = frozenset(
     "add fix bug feature support command issue the and for with when this that from into can should "
     "not are was has have our out use using make new".split())
 TURN_LIMIT_MESSAGE = "The limit on filing issues in one turn has been reached; this one was not filed."
+FAILURE_LIMIT_MESSAGE = ("Filing has failed too many times in this turn, so I stopped trying. "
+                         "Nothing was filed for this request.")
+_MAX_FAILURES_PER_TURN = 2
 _COUNTED = ["pending", "created", "maybe_created"]
 
 
@@ -59,6 +72,21 @@ def _marker(request_id: str) -> str:
 
 def _neutralise_mentions(text: str) -> str:
     return _MENTION.sub("@\u200b", _AT_ENTITY.sub("@", text))
+
+
+def _neutralise_foreign_refs(text: str, repo: str) -> str:
+    """Break what GitHub would link to another repo: `o/r#1`, `o/r@sha` (broken as a mention) and
+    github.com URLs. Errs towards breaking; `#12` and URLs of `repo` keep working."""
+    text = _JOINED_ISSUE_NUMBER.sub("#\u200b", _ENTITY.sub("&\u200b", text))
+    own_url = re.compile(rf"github\.com/{re.escape(repo)}(?![\w%-]|\.\w)", re.IGNORECASE)
+
+    def fix(match: re.Match) -> str:
+        token = match.group()
+        if _GITHUB_HOST.search(own_url.sub(" ", token)) or _PATH_ESCAPE.search(token):
+            return _GITHUB_HOST.sub("\\1\u200b", token)
+        return token
+
+    return re.sub(r"\S+", fix, text)
 
 
 def _error(code: str, message: str) -> dict:
@@ -110,19 +138,47 @@ class GitHubIssues:
     """Process-wide state: the GitHub client, the ledger and the limits."""
 
     def __init__(self, client, ledger: IssueLedger, *, repo: str, per_user: int, per_day: int,
-                 per_turn: int) -> None:
+                 per_turn: int, guides_cooldown_minutes: int,
+                 clock: Callable[[], float] = time.monotonic) -> None:
         self.client = client
         self.ledger = ledger
         self.repo = repo
         self.per_user = per_user
         self.per_day = per_day
         self.per_turn = per_turn
+        self.guides_cooldown_minutes = guides_cooldown_minutes
+        self._clock = clock
+        self._guides_read_at: dict[str, float] = {}  # channel ID -> last sc_org_guides call
+
+    def note_guides_read(self, channel_id: str) -> None:
+        """Start (or restart) the channel's cooldown: what the guides said is in its history now."""
+        self._drop_expired_guides_reads()
+        if self.guides_cooldown_minutes > 0:
+            self._guides_read_at[channel_id] = self._clock()
+
+    def guides_wait_minutes(self, channel_id: str) -> int:
+        """Whole minutes until `channel_id` may file again; 0 when it may now."""
+        self._drop_expired_guides_reads()
+        read_at = self._guides_read_at.get(channel_id)
+        if read_at is None:
+            return 0
+        return math.ceil((read_at + self.guides_cooldown_minutes * 60 - self._clock()) / 60)
+
+    def _drop_expired_guides_reads(self) -> None:
+        oldest = self._clock() - self.guides_cooldown_minutes * 60
+        self._guides_read_at = {c: t for c, t in self._guides_read_at.items() if t > oldest}
 
     @classmethod
     def from_config(cls, config, db) -> "GitHubIssues | None":
         if not (getattr(config, "github_issues_enabled", False) and config.github_app_id
                 and config.github_app_installation_id):
             return None
+        try:
+            with open(config.github_app_private_key_path, "rb") as f:
+                f.read(1)
+        except OSError as e:  # carry on: the key is read again at each mint
+            log.error("GitHub App private key %s can't be read (%s); filing issues will fail until it can",
+                      config.github_app_private_key_path, type(e).__name__)
         client = GitHubAppClient(
             app_id=config.github_app_id, installation_id=config.github_app_installation_id,
             key_path=config.github_app_private_key_path, repo=config.github_repo,
@@ -133,7 +189,8 @@ class GitHubIssues:
         except Exception as e:  # noqa: BLE001 -- Mongo may be briefly down; limits still work unindexed
             log.warning("github_posts index creation failed: %s: %s", type(e).__name__, e)
         return cls(client, ledger, repo=config.github_repo, per_user=config.github_issues_per_user_per_day,
-                   per_day=config.github_issues_per_day, per_turn=config.github_issues_per_turn)
+                   per_day=config.github_issues_per_day, per_turn=config.github_issues_per_turn,
+                   guides_cooldown_minutes=config.github_issues_guides_cooldown_minutes)
 
     async def search(self, text: str) -> list[dict]:
         """Open and closed issues in OUR repo matching `text`; at most 10. Raises GitHubError."""
@@ -240,7 +297,7 @@ After the call, give the person the returned URL, or say plainly that it failed.
 Only if none match, call again with not_duplicate=true.
 - maybe_created: the issue may or may not exist. Do NOT call github_create_issue again. Say it is unconfirmed \
 and ask the person to check the repository.
-- user_limit, daily_limit, turn_limit: say the filing limit has been reached; do not retry.
+- user_limit, daily_limit, turn_limit: say what the message says; do not retry.
 - private_data, private_source, invalid_request: fix the text or explain you cannot file this; do not work around it.
 - unavailable, unknown_requester: say you could not file the issue.
 """
@@ -258,6 +315,8 @@ class GitHubIssueTools:
         self._guides_read = guides_read
         # Creations this turn that are created, maybe created or in flight (the per-turn limit).
         self._slots = 0
+        # Attempts this turn that definitely failed.
+        self._failures = 0
         # Issues this turn confirmed as created.
         self.created = 0
 
@@ -279,16 +338,26 @@ class GitHubIssueTools:
         if self._guides_read():
             return self._refuse("private_source", "This conversation used the org's private guides, so "
                                 "nothing from it can go into a public issue.")
+        wait = self._svc.guides_wait_minutes(self._channel_id)
+        if wait:
+            return self._refuse("private_source", "This channel recently used the org's private guides, so "
+                                "nothing from it can go into a public issue yet. Try again in about "
+                                f"{wait} minute{'' if wait == 1 else 's'}.")
         if self._user_id is None:
             return self._refuse("unknown_requester", "I can't tell who is asking, so I can't file an issue.")
+        return self._turn_refusal()
+
+    def _turn_refusal(self) -> dict | None:
+        if self._failures >= _MAX_FAILURES_PER_TURN:
+            return self._refuse("turn_limit", FAILURE_LIMIT_MESSAGE)
         if self._slots >= self._svc.per_turn:
             return self._refuse("turn_limit", TURN_LIMIT_MESSAGE)
         return None
 
     async def _create(self, title: str, body: str, kind: str, not_duplicate: Any) -> dict:
         svc = self._svc
-        title = _neutralise_mentions(" ".join(str(title or "").split()))
-        body = _neutralise_mentions(str(body or "").strip())
+        title = _neutralise_foreign_refs(_neutralise_mentions(" ".join(str(title or "").split())), svc.repo)
+        body = _neutralise_foreign_refs(_neutralise_mentions(str(body or "").strip()), svc.repo)
         kind = str(kind or "").strip()
         refusal = self._local_refusal(title, body, kind)
         if refusal:
@@ -301,14 +370,17 @@ class GitHubIssueTools:
                 log.warning("github duplicate search failed: %s: %s", type(e).__name__, e)
                 return _error("unavailable", "I couldn't check for duplicate issues, so I didn't file anything.")
             if candidates:
+                log.info("github issue refused: user=%s code=possible_duplicates candidates=%s",
+                         self._user_id, [c["number"] for c in candidates])
                 return {"error": "possible_duplicates", "candidates": candidates,
                         "message": "These existing issues may already cover this. If one matches, point "
                                    "the person to it; otherwise call again with not_duplicate=true."}
 
         # Take the turn slot with no await between check and increment, so
         # parallel calls in one turn cannot both pass.
-        if self._slots >= svc.per_turn:
-            return self._refuse("turn_limit", TURN_LIMIT_MESSAGE)
+        refusal = self._turn_refusal()
+        if refusal:
+            return refusal
         self._slots += 1
         request_id = uuid.uuid4().hex
         try:
@@ -349,6 +421,7 @@ class GitHubIssueTools:
             if not e.maybe_applied:
                 log.warning("github create failed: status=%s %s", e.status, e)
                 self._slots -= 1
+                self._failures += 1
                 await self._finish(request_id, "failed", None, None)
                 return _error("unavailable", f"{_failure_reason(e)} Nothing was filed.")
             log.warning("github create outcome unknown: %s", e)

@@ -110,6 +110,9 @@ class Config:
     github_issues_per_user_per_day: int = 3
     github_issues_per_day: int = 10
     github_issues_per_turn: int = 1
+    # Minutes a channel can't file after its chat used the private org guides.
+    # 0 turns only this off; a turn that used them can never file.
+    github_issues_guides_cooldown_minutes: int = 30
 
     # Per-request bound on one Gemini model call (2026-10-23 incident: a single
     # request on Vertex `global` hung ~534s, ate the whole 540s turn budget and
@@ -213,6 +216,7 @@ def _github_settings() -> dict:
         "github_issues_per_user_per_day": _limit_env("GITHUB_ISSUES_PER_USER_PER_DAY", 3),
         "github_issues_per_day": _limit_env("GITHUB_ISSUES_PER_DAY", 10),
         "github_issues_per_turn": _limit_env("GITHUB_ISSUES_PER_TURN", 1),
+        "github_issues_guides_cooldown_minutes": _limit_env("GITHUB_ISSUES_GUIDES_COOLDOWN_MINUTES", 30),
     }
 
 

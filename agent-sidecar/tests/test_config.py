@@ -173,7 +173,8 @@ def test_hangar_url_without_slash_logs_no_warning(_no_hangar_env, monkeypatch, c
 
 _GITHUB_VARS = ("GITHUB_ISSUES_ENABLED", "GITHUB_REPO", "GITHUB_APP_ID", "GITHUB_APP_INSTALLATION_ID",
                 "GITHUB_APP_PRIVATE_KEY_PATH", "GITHUB_ISSUES_PER_USER_PER_DAY",
-                "GITHUB_ISSUES_PER_DAY", "GITHUB_ISSUES_PER_TURN")
+                "GITHUB_ISSUES_PER_DAY", "GITHUB_ISSUES_PER_TURN",
+                "GITHUB_ISSUES_GUIDES_COOLDOWN_MINUTES")
 
 
 @pytest.fixture
@@ -195,6 +196,7 @@ def test_github_defaults(_no_github_env):
     ("GITHUB_ISSUES_PER_USER_PER_DAY", "github_issues_per_user_per_day", 3),
     ("GITHUB_ISSUES_PER_DAY", "github_issues_per_day", 10),
     ("GITHUB_ISSUES_PER_TURN", "github_issues_per_turn", 1),
+    ("GITHUB_ISSUES_GUIDES_COOLDOWN_MINUTES", "github_issues_guides_cooldown_minutes", 30),
 ])
 @pytest.mark.parametrize("raw,expected,warns", [
     (None, None, False), ("7", 7, False), ("0", 0, False),

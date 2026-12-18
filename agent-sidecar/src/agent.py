@@ -1003,6 +1003,8 @@ class ChannelVoiceAgent:
                     fc_name = getattr(fc, "name", None) if fc else None
                     if fc_name and fc_name.startswith("sc_"):
                         sc_tool_names.append(fc_name)
+                        if fc_name == "sc_org_guides" and self._github_issues is not None:
+                            self._github_issues.note_guides_read(str(channel_id or ""))
                         sc_tool_calls.append({"name": fc_name, "args": dict(getattr(fc, "args", None) or {})})
         except Exception as e:  # noqa: BLE001
             # Translate model API errors (404 model not found, 400 bad

@@ -148,7 +148,7 @@ class GitHubAppClient:
             unsent = isinstance(e, (httpx.ConnectError, httpx.ConnectTimeout))
             raise GitHubError(f"GitHub {method} {path} failed: {type(e).__name__}",
                               maybe_applied=method != "GET" and not unsent) from None
-        if resp.status_code >= 400:
+        if resp.status_code >= 300:  # a redirect is not followed, so nothing was done
             raise GitHubError(f"GitHub {method} {path} failed: HTTP {resp.status_code}: {_api_message(resp)}",
                               status=resp.status_code,
                               maybe_applied=method != "GET" and resp.status_code >= 500)

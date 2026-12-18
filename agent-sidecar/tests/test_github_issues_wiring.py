@@ -69,13 +69,15 @@ class _Event:
 def _service():
     db = mongomock.MongoClient().discord
     client = _Client()
-    svc = GitHubIssues(client, IssueLedger(db), repo=REPO, per_user=3, per_day=10, per_turn=1)
+    svc = GitHubIssues(client, IssueLedger(db), repo=REPO, per_user=3, per_day=10, per_turn=1,
+                       guides_cooldown_minutes=30)
     return svc, client
 
 
-def _agent(monkeypatch, *, github=None, sc_tools=None, script=()):
+def _agent(monkeypatch, *, github=None, sc_tools=None, script=(), fail=None):
     """`script`: tool names the fake model calls in ONE event, in order. The
-    event is yielded first and the tools run when the loop asks for more."""
+    event is yielded first and the tools run when the loop asks for more.
+    `fail`: raised by the model after the tools ran."""
     monkeypatch.setenv("MONGO_URI", "mongodb://x")
     monkeypatch.setenv("SANDBOX_BASE_IMAGE", "img")
     monkeypatch.setenv("AGENT_WEB_SEARCH_ENABLED", "false")
@@ -104,6 +106,8 @@ def _agent(monkeypatch, *, github=None, sc_tools=None, script=()):
                     fn = by_name.get(c.name)
                     if fn is not None:
                         captured["results"].append(await fn(**c.args))
+            if fail is not None:
+                raise fail
             yield _Event(text="done")
 
         async def close(self):
@@ -162,6 +166,31 @@ def test_guides_read_earlier_in_the_turn_blocks_filing(monkeypatch):
     _chat(ag)
     assert cap["results"][-1]["error"] == "private_source"
     assert client.posts == []
+
+
+@pytest.mark.parametrize("fail", [None, RuntimeError("model down")])
+def test_guides_call_blocks_the_channels_next_turn_even_if_its_turn_failed(monkeypatch, fail):
+    svc, client = _service()
+    ag, _ = _agent(monkeypatch, github=svc, script=["sc_org_guides"], fail=fail)
+    if fail is None:
+        _chat(ag)
+    else:
+        with pytest.raises(A.AgentLLMError):
+            _chat(ag)
+    ag, cap = _agent(monkeypatch, github=svc, script=["github_create_issue"])
+    _chat(ag)
+    assert cap["results"][-1]["error"] == "private_source" and client.posts == []
+    _chat(ag, channel_id="chan2")
+    assert cap["results"][-1]["url"] == URL
+
+
+def test_other_sc_tools_do_not_start_the_cooldown(monkeypatch):
+    svc, _ = _service()
+    ag, _ = _agent(monkeypatch, github=svc, script=["sc_find_item"])
+    _chat(ag)
+    ag, cap = _agent(monkeypatch, github=svc, script=["github_create_issue"])
+    _chat(ag)
+    assert cap["results"][-1]["url"] == URL
 
 
 def test_without_a_guides_call_filing_proceeds_and_counts(monkeypatch):

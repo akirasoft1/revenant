@@ -56,10 +56,12 @@ def db():
     return mongomock.MongoClient().discord
 
 
-def make(db, *, per_user=3, per_day=10, per_turn=1, guides=False, user=USER, client=None, now=None):
+def make(db, *, per_user=3, per_day=10, per_turn=1, guides=False, user=USER, client=None, now=None,
+         cooldown=30, clock=None):
     client = client or FakeClient()
     ledger = IssueLedger(db, now=now) if now else IssueLedger(db)
-    svc = GitHubIssues(client, ledger, repo=REPO, per_user=per_user, per_day=per_day, per_turn=per_turn)
+    svc = GitHubIssues(client, ledger, repo=REPO, per_user=per_user, per_day=per_day, per_turn=per_turn,
+                       guides_cooldown_minutes=cooldown, clock=clock or Clock(0.0))
     tools = GitHubIssueTools(svc, user_id=user, channel_id="chan1", guides_read=lambda: guides)
     find, create = tools.functions()
     return client, svc, tools, find, create
@@ -117,7 +119,8 @@ def _existing(number, title, state="open", **extra):
             "html_url": f"https://github.com/{REPO}/issues/{number}", **extra}
 
 
-async def test_duplicates_block_unless_not_duplicate_is_true(db):
+async def test_duplicates_block_unless_not_duplicate_is_true(db, caplog):
+    caplog.set_level(logging.INFO)
     client, _, _, _, create = make(db)
     client.script[ISSUES] = [_existing(3, "Per-member balance tracking", "closed")]
     out = await file(create, title="Add /balance command")
@@ -128,6 +131,7 @@ async def test_duplicates_block_unless_not_duplicate_is_true(db):
     lookup = client.calls[0]
     assert lookup["path"] == f"/repos/{REPO}/issues"
     assert lookup["params"] == {"state": "all", "sort": "created", "direction": "desc", "per_page": 100}
+    assert any("code=possible_duplicates" in m and f"user={USER}" in m and "[3]" in m for m in caplog.messages)
     assert "number" in await file(create, title="Add /balance command", not_duplicate=True)
     assert len(client.posts()) == 1
 
@@ -189,6 +193,52 @@ async def test_private_source_refused(db):
     client, _, _, _, create = make(db, guides=True)
     assert (await file(create))["error"] == "private_source"
     assert client.calls == []
+
+
+def _tools_in(svc, channel):
+    return GitHubIssueTools(svc, user_id=USER, channel_id=channel, guides_read=lambda: False).functions()[1]
+
+
+async def test_guides_cooldown_covers_the_channel_then_expires(db):
+    clock = Clock(1000.0)
+    client, svc, _, _, _ = make(db, clock=clock)
+    svc.note_guides_read("chan1")
+    clock.t += 60
+    out = await file(_tools_in(svc, "chan1"))
+    assert out["error"] == "private_source" and "29 minutes" in out["message"]
+    assert client.calls == []
+    assert "number" in await file(_tools_in(svc, "chan2"))
+    clock.t = 1000.0 + 30 * 60 - 1
+    assert "1 minute." in (await file(_tools_in(svc, "chan1")))["message"]
+    clock.t = 1000.0 + 30 * 60
+    assert "number" in await file(_tools_in(svc, "chan1"))
+
+
+async def test_guides_cooldown_restarts_on_a_later_call_and_drops_expired_channels(db):
+    clock = Clock(0.0)
+    _, svc, _, _, _ = make(db, clock=clock)
+    svc.note_guides_read("chan1")
+    svc.note_guides_read("old")
+    clock.t = 20 * 60
+    svc.note_guides_read("chan1")
+    clock.t = 40 * 60
+    assert (await file(_tools_in(svc, "chan1")))["error"] == "private_source"
+    svc.note_guides_read("new")
+    assert set(svc._guides_read_at) == {"chan1", "new"}
+
+
+async def test_guides_cooldown_unknown_channel_shares_one_key(db):
+    _, svc, _, _, _ = make(db)
+    svc.note_guides_read("")
+    assert (await file(_tools_in(svc, None)))["error"] == "private_source"
+
+
+async def test_guides_cooldown_zero_keeps_only_the_same_turn_rule(db):
+    _, svc, _, _, create = make(db, cooldown=0, guides=True)
+    svc.note_guides_read("chan1")
+    assert svc._guides_read_at == {}
+    assert (await file(create))["error"] == "private_source"
+    assert "number" in await file(_tools_in(svc, "chan1"))
 
 
 @pytest.mark.parametrize("user", ["", "  ", "abc", "12a"])
@@ -266,7 +316,41 @@ async def test_definite_failure_frees_turn_and_daily_slot(db):
     assert "number" in await file(create)  # same turn, same day: slot is free again
 
 
-@pytest.mark.parametrize("status", [401, 403, 404, 410, 422])
+async def test_definite_failures_are_capped_at_two_per_turn(db):
+    client, svc, _, _, create = make(db)
+    client.script[("POST", f"/repos/{REPO}/issues")] = GitHubError("nope", status=422)
+    await file(create, kind="question")  # refused before any POST: not a failure
+    for _ in range(2):
+        assert (await file(create))["error"] == "unavailable"
+    calls = len(client.calls)
+    client.script.clear()
+    out = await file(create)
+    assert out["error"] == "turn_limit" and "nothing was filed" in out["message"].lower()
+    assert len(client.calls) == calls
+    assert "number" in await file(_tools_in(svc, "chan1"))  # the next turn starts fresh
+
+
+async def test_failure_cap_is_rechecked_after_the_duplicate_lookup(db):
+    client, _, _, _, create = make(db)
+    client.script[("POST", f"/repos/{REPO}/issues")] = GitHubError("nope", status=422)
+    waiting, go = asyncio.Event(), asyncio.Event()
+
+    async def slow_lookup(json, params):
+        waiting.set()
+        await go.wait()
+        return []
+
+    client.script[ISSUES] = slow_lookup
+    late = asyncio.create_task(file(create))
+    await waiting.wait()
+    client.script[ISSUES] = []
+    await file(create)
+    await file(create)
+    go.set()
+    assert (await late)["error"] == "turn_limit" and len(client.posts()) == 2
+
+
+@pytest.mark.parametrize("status", [301, 401, 403, 404, 410, 422])
 async def test_definite_statuses_are_failed_rows(db, status):
     client, _, _, _, create = make(db)
     client.script[("POST", f"/repos/{REPO}/issues")] = GitHubError("x", status=status)
@@ -286,6 +370,53 @@ async def test_mentions_neutralised_in_title_and_body(db, text):
     both = sent["title"] + sent["body"]
     assert not re.search(r"@(?=[\w&])", both)
     assert not re.search(r"&#0*64|&#[xX]0*40|&commat", both)
+
+
+ZW = "\u200b"
+OWN = f"https://github.com/{REPO}"
+
+
+@pytest.mark.parametrize("text,sent", [
+    ("see other/repo#12 now", f"see other/repo#{ZW}12 now"),
+    ("see other#12", f"see other#{ZW}12"),
+    (r"see other/repo\#12", f"see other/repo\\#{ZW}12"),
+    ("see other/repo&#35;12", f"see other/repo&{ZW}#{ZW}35;12"),
+    ("see other/repo&num;12", f"see other/repo&{ZW}num;12"),
+    ("see other&#47;repo#12", f"see other&{ZW}#{ZW}47;repo#{ZW}12"),
+    ("see other/repo#&#49;2", f"see other/repo#&{ZW}#{ZW}49;2"),
+    ("see other/repo@0a1b2c3", f"see other/repo@{ZW}0a1b2c3"),
+    ("https://github.com/other/repo/issues/1", f"https://github{ZW}.com/other/repo/issues/1"),
+    ("http://github.com/other/repo/pull/1#discussion_r1", f"http://github{ZW}.com/other/repo/pull/1#discussion_r1"),
+    ("https://www.github.com/other/repo/commit/0a1b", f"https://www.github{ZW}.com/other/repo/commit/0a1b"),
+    ("HTTPS://GitHub.COM/Other/Repo/discussions/4", f"HTTPS://GitHub{ZW}.COM/Other/Repo/discussions/4"),
+    ("www.github.com/other/repo/issues/1", f"www.github{ZW}.com/other/repo/issues/1"),
+    ("[x](https://github.com/other/repo/issues/1)", f"[x](https://github{ZW}.com/other/repo/issues/1)"),
+    (r"[x](https://github\.com/other/repo/issues/1)", f"[x](https://github{ZW}\\.com/other/repo/issues/1)"),
+    ("[x](https://github%2Ecom/other/repo/issues/1)", f"[x](https://github{ZW}%2Ecom/other/repo/issues/1)"),
+    # names that only start like ours, and ways out of our repo's path
+    (f"{OWN}-fork/issues/1", f"https://github{ZW}.com/{REPO}-fork/issues/1"),
+    (f"{OWN}.x/issues/1", f"https://github{ZW}.com/{REPO}.x/issues/1"),
+    (f"{OWN}/../../other/repo/issues/1", f"https://github{ZW}.com/{REPO}/../../other/repo/issues/1"),
+    (f"{OWN},https://github.com/other/repo/issues/1",
+     f"https://github{ZW}.com/{REPO},https://github{ZW}.com/other/repo/issues/1"),
+])
+async def test_references_to_other_repos_are_broken_in_title_and_body(db, text, sent):
+    client, _, _, _, create = make(db)
+    await file(create, title=text, body=text)
+    post = client.posts()[0]["json"]
+    assert post["title"] == sent
+    assert post["body"].split("\n\n<!--")[0] == sent
+
+
+@pytest.mark.parametrize("text", [
+    "#12", "Follow-up to #12, #13,#14 and (#15) [#16] **#17**", "## Problem\n\n### Detail\nC# and F#",
+    f"{OWN}/issues/12#issuecomment-99", f"see {OWN}.", f"[us]({OWN}/pull/3)", f"{OWN}/compare/main...dev",
+    f"https://www.github.com/{REPO.upper()}/commit/0a1b", "https://example.com/a?b=1&c=2#install",
+    "salt & pepper"])
+async def test_own_references_and_ordinary_text_are_untouched(db, text):
+    client, _, _, _, create = make(db)
+    await file(create, body=text)
+    assert client.posts()[0]["json"]["body"].split("\n\n<!--")[0] == text
 
 
 async def test_user_limit_on_fourth_and_daily_on_eleventh(db):
@@ -470,3 +601,35 @@ def test_from_config_off_without_flag_or_app(db):
         github_app_id = "1"
         github_app_installation_id = "2"
     assert GitHubIssues.from_config(C(), db) is None
+
+
+class _Cfg:
+    github_issues_enabled = True
+    github_app_id = "1"
+    github_app_installation_id = "2"
+    github_app_private_key_path = "/nonexistent/key.pem"
+    github_repo = "owner/configured"
+    github_issues_per_user_per_day = 4
+    github_issues_per_day = 11
+    github_issues_per_turn = 2
+    github_issues_guides_cooldown_minutes = 45
+
+
+def test_from_config_builds_a_write_issues_client_and_passes_the_limits(db, monkeypatch, tmp_path, caplog):
+    built = []
+    monkeypatch.setattr("src.github_issues.GitHubAppClient", lambda **kw: built.append(kw) or "client")
+    key = tmp_path / "key.pem"
+    key.write_text("k")
+    cfg = _Cfg()
+    cfg.github_app_private_key_path = str(key)
+    svc = GitHubIssues.from_config(cfg, db)
+    assert built == [{"app_id": "1", "installation_id": "2", "key_path": str(key),
+                      "repo": "owner/configured", "permissions": {"issues": "write"}}]
+    assert svc.client == "client" and svc.repo == "owner/configured"
+    assert (svc.per_user, svc.per_day, svc.per_turn, svc.guides_cooldown_minutes) == (4, 11, 2, 45)
+    assert not [r for r in caplog.records if r.levelno >= logging.ERROR]
+
+
+def test_from_config_logs_an_unreadable_key_and_carries_on(db, caplog):
+    assert GitHubIssues.from_config(_Cfg(), db) is not None
+    assert [r for r in caplog.records if r.levelno == logging.ERROR and "/nonexistent/key.pem" in r.getMessage()]

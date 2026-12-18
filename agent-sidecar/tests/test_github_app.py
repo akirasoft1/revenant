@@ -183,6 +183,21 @@ async def test_5xx_on_post_is_maybe_applied_but_not_on_get(key_path):
     assert get.value.status == 502 and get.value.maybe_applied is False
 
 
+@pytest.mark.parametrize("method", ["GET", "POST"])
+@pytest.mark.parametrize("status", [301, 302, 304, 307])
+async def test_3xx_is_an_error_and_is_not_followed(key_path, method, status):
+    clock, seen = Clock(), []
+
+    def api(req):
+        seen.append(req)
+        return httpx.Response(status, json={"number": 1}, headers={"location": "https://api.github.com/moved"})
+    client, _ = make_client(key_path, token_handler(clock, api), clock)
+    with pytest.raises(GitHubError) as ei:
+        await client.request(method, "/x")
+    assert ei.value.status == status and ei.value.maybe_applied is False
+    assert len(seen) == 1
+
+
 async def test_4xx_is_definitely_not_applied(key_path):
     clock = Clock()
     client, _ = make_client(key_path, token_handler(
