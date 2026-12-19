@@ -242,6 +242,8 @@ When creating or modifying slash commands:
 
 ## Testing
 
+- **CI** (`.github/workflows/ci.yml`) runs all four suites (bot, `agent-sidecar`, `voice-sidecar`, `sc-knowledge`) on every PR. The combined `ci` check must pass before a merge to `main`. It has no secrets, and no suite calls a real API; evals and smoke scripts do, so keep them out of CI
+- Bot tests never load `.env`: `__mocks__/dotenv.js` stubs it and `jest.setup-env.js` sets dummy values. A test that needs another setting sets it itself
 - Slash command tests need to mock all service methods including `isEnabled()`
 - Global slash commands take up to 1 hour to propagate; use `DISCORD_TEST_GUILD_ID` for faster testing
 

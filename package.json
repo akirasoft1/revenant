@@ -54,6 +54,9 @@
     "jest": "^30.5.2"
   },
   "jest": {
+    "setupFiles": [
+      "<rootDir>/jest.setup-env.js"
+    ],
     "testPathIgnorePatterns": [
       "/node_modules/"
     ]

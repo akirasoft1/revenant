@@ -9,7 +9,8 @@ The end state is: the bot files an issue, a coding agent opens a PR, CI runs, a 
 | Stage | What | State |
 |---|---|---|
 | 1 | The bot files issues when asked; the owner gets a DM for every post by a factory account | built |
-| 2 to 5 | CI, coding agent, review agent (notes only, no merge permission at first), CD with rollback | not started |
+| 2 | CI: all four test suites on every PR, required before a merge to `main` (design: `docs/superpowers/specs/2026-12-19-factory-stage2-ci-design.md`) | built |
+| 3 to 5 | Coding agent, review agent (notes only, no merge permission at first), CD with rollback | not started |
 
 Nothing picks up an issue yet. The bot cannot open PRs, comment, edit or close.
 
