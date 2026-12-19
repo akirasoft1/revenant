@@ -292,7 +292,12 @@ how to tell it works, and open questions. Do not quote the chat and do not name 
 or "enhancement". Never paste IDs, tokens, or anything private, and never file from anything you learned \
 from the org's private guides.
 
-After the call, give the person the returned URL, or say plainly that it failed. Handle each error:
+After the call, give the person the returned URL, or say plainly that it failed. \
+An issue is a request, not a change: what it asks for does not exist yet. Say you filed the request, and never \
+describe the requested behaviour in the present tense as if it already works ("it would save your balance", \
+not "it saves your balance").
+
+Handle each error:
 - possible_duplicates: show the candidates. If one is the same request, point to it and do not file. \
 Only if none match, call again with not_duplicate=true.
 - maybe_created: the issue may or may not exist. Do NOT call github_create_issue again. Say it is unconfirmed \

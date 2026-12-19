@@ -633,3 +633,12 @@ def test_from_config_builds_a_write_issues_client_and_passes_the_limits(db, monk
 def test_from_config_logs_an_unreadable_key_and_carries_on(db, caplog):
     assert GitHubIssues.from_config(_Cfg(), db) is not None
     assert [r for r in caplog.records if r.levelno == logging.ERROR and "/nonexistent/key.pem" in r.getMessage()]
+
+
+def test_preamble_says_filing_is_not_building():
+    # Issue #144: the reply said "`/balance set` saves your aUEC" about a command
+    # that had only been requested.
+    text = " ".join(GITHUB_ISSUES_PREAMBLE.split())
+    assert "An issue is a request, not a change" in text
+    assert "does not exist yet" in text
+    assert "present tense" in text
