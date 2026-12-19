@@ -32,7 +32,7 @@ spec:
         fsGroup: 1000
       containers:
         - name: agent
-          image: mvilliger/discord-article-bot-agent:283f08e
+          image: mvilliger/discord-article-bot-agent:33bf388
           imagePullPolicy: IfNotPresent
           ports:
             - containerPort: 50051
@@ -43,7 +43,7 @@ spec:
             - name: K8S_NAMESPACE
               value: "discord-article-bot"
             - name: SANDBOX_BASE_IMAGE
-              value: "mvilliger/sandbox-base:283f08e"
+              value: "mvilliger/sandbox-base:33bf388"
             # sc-knowledge (Star Citizen data MCP server): flip to true after
             # sc-knowledge is deployed (see k8s/sc-knowledge/README.md).
             - name: SC_KNOWLEDGE_ENABLED
