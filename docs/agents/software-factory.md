@@ -84,7 +84,7 @@ Set in ConfigMap `sandbox-config` (tracked placeholders in `k8s/sandbox/configma
 3. On the same page, Private keys, Generate a private key. A `.pem` downloads. The browser saves it to Downloads, which under WSL is on the Windows side. MOVE it (don't copy) to a folder outside the repo such as `~/secrets/`, run `chmod 600` on it, and make sure nothing is left in Downloads or the Recycle Bin. Never put it under `/home/ubuntu/workspace/revenant`.
 4. Install App (left menu), install on your account, "Only select repositories", choose `revenant`. **Installation ID:** after installing you land on `https://github.com/settings/installations/<INSTALLATION_ID>`; the number at the end is it.
 5. Create the label (the filer sets `bot-filed` on every issue):
-   `gh label create bot-filed --repo akirasoft1/revenant --description "Filed by the bot" --color ededed`
+   `gh api -X POST repos/akirasoft1/revenant/labels -f name=bot-filed -f color=ededed -f description='Filed by the bot'` (`gh label` needs a newer `gh` than Ubuntu 22.04 ships)
 6. Load the key into the cluster, then destroy the local copy:
    ```bash
    kubectl --context local create secret generic github-app-issues \
